@@ -144,3 +144,14 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - P0: Shopify/Razorpay/Shiprocket/Meta ingestion + upsert on (source_system, external_id); reconciliation engine implementing the fallback flow
 - P1: charts/dashboard for daily/weekly/monthly P&L, ROAS/NC-ROAS
 - P2: AI insights/anomaly detection; role-based team access; alerts on unmatched records
+
+## Actual Shiprocket billing + RTO/Shipment cost (2026-08) — shipments authoritative
+- BREAKTHROUGH: `/orders` API returns 0.00 freight (old "N/A"); the **`/shipments` API carries ACTUAL charges** and is more complete (954 shipments vs 372 orders exposed). Proven live against the account.
+- New authoritative `shipments` collection (954 docs, PII-stripped, idempotent upsert on (source_system, external_id)). Each shipment: status, is_rto, courier (via matched order), products, zone, applied/charged weight, forward_freight (charges.charge_weight_amount), rto_freight (charges.charged_weight_amount_rto), cod_fee (charges.cod_charges), matched flag + order_value. Matching to orders by sr_order_id / AWB; UNMATCHED shipments still counted.
+- `shiprocket_integration.py`: `_fetch_shipments`, `_map_charges`, `_map_shipment`, `_ship_date`, `_sync_charges` (stores all shipments + enriches matched orders). Runs inside main `/sync`. New: `POST /api/shiprocket/sync-charges` (bg), `GET /api/shiprocket/billing-status` (wallet, discrepancies, statement availability, 15-row FINANCIAL_SOURCE_MAP).
+- `dashboard.py`: `_shipment_metrics(start,end)` aggregates the full shipments collection → Total Shipment Cost + RTO Cost + courier logistics. get_dashboard sources cost/RTO from shipments; revenue stays order-based; net_margin uses only matched-order charges (apples-to-apples). New: `GET /api/dashboard/rto-table` (per-shipment RTO cost, filters date/courier/product/rto_status, incl. unmatched) and `GET /api/dashboard/reconciliation` (live vs stored).
+- Frontend BusinessDashboard: Total Shipment Cost panel, RTO Cost hero+grid, RtoCostTable (filters), Reconciliation table, Financial Data Source Map. Shiprocket page: Sync Billing button + real freight columns + detail modal (zone/weights/freight/COD).
+- ACTUAL numbers (all-time): orders SR 372 / shipments SR 954 / RTO 165; forward freight ₹1,15,363; RTO freight ₹16,061; COD ₹28,905; total shipment cost ₹1,60,329; total RTO cost ₹37,749; avg shipment ₹168; avg RTO ₹229; matched 369 / unmatched 585.
+- Not exposed by API (labelled N/A, never faked): VAS, freight-GST, NDR, fuel surcharge, statement/passbook ledger, settlement/COD-remittance list. Source map + `/app/memory/SHIPROCKET_FINANCIAL_SOURCE_MAP.md` document every field.
+- No double counting: forward freight vs RTO return freight kept strictly separate; COD shown separately, NOT summed into Total RTO Cost.
+- Tested: backend 9/9 pytest + full frontend E2E, 100% (iteration_8.json). PII verified absent across shipments/orders/dashboard/rto-table.

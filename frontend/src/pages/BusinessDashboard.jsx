@@ -33,12 +33,12 @@ function toDates(id, cs, ce) {
   return [cs || iso(t), ce || iso(t)];
 }
 
-function Stat({ l, v, accent, na, testid }) {
+function Stat({ l, v, accent, na, testid, big }) {
   const isNa = v === NA || na;
   return (
     <Card data-testid={testid} className={`p-4 border-white/5 ${accent && !isNa ? "bg-amber-400/[0.06]" : "bg-[#141821]"}`}>
       <p className="text-[11px] uppercase tracking-wide text-slate-500">{l}</p>
-      <p className={`mt-1.5 text-lg font-semibold tabular-nums ${isNa ? "text-slate-600 italic text-sm" : accent ? "text-amber-300" : "text-slate-100"}`}>{v}</p>
+      <p className={`mt-1.5 font-semibold tabular-nums ${big ? "text-2xl" : "text-lg"} ${isNa ? "text-slate-600 italic text-sm" : accent ? "text-amber-300" : "text-slate-100"}`}>{v}</p>
     </Card>
   );
 }
@@ -88,6 +88,54 @@ function MiniTable({ title, cols, rows, testid, empty }) {
   );
 }
 
+const RTO_TSTATUS = [["all", "All RTO"], ["RTO Initiated", "Initiated"], ["RTO In Transit", "In Transit"], ["RTO Received", "Received"]];
+const dash = (v) => (v === null || v === undefined ? <span className="text-slate-600 italic">N/A</span> : inr(v));
+
+function RtoCostTable({ data, courier, setCourier, statusF, setStatusF, product, setProduct }) {
+  const rows = data?.rows || [];
+  return (
+    <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="rto-cost-table">
+      <div className="p-4 flex flex-wrap items-center gap-2 border-b border-white/5">
+        <p className="text-sm font-medium text-slate-200 mr-auto">RTO Cost Table <span className="text-slate-500">· {data?.count ?? 0} shipments · total {money(data?.total_rto_cost)}</span></p>
+        {RTO_TSTATUS.map(([id, l]) => <Button key={id} size="sm" variant={statusF === id ? "default" : "outline"} onClick={() => setStatusF(id)} className={statusF === id ? "bg-red-500/80 text-white h-7" : "border-white/10 text-slate-400 h-7"} data-testid={`rto-tab-${id}`}>{l}</Button>)}
+        <select value={courier} onChange={(e) => setCourier(e.target.value)} className="h-8 rounded-md bg-[#0f1219] border border-white/10 text-slate-300 text-xs px-2" data-testid="rto-courier-filter">
+          <option value="">All couriers</option>
+          {(data?.couriers || []).map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <Input value={product} onChange={(e) => setProduct(e.target.value)} placeholder="Product…" className="h-8 w-36 bg-[#0f1219] border-white/10 text-xs" data-testid="rto-product-filter" />
+      </div>
+      <div className="overflow-x-auto max-h-[520px]"><Table>
+        <TableHeader className="sticky top-0 bg-[#141821] z-10"><TableRow className="border-white/5 hover:bg-transparent">
+          {["Order ID", "Order Date", "Order Value", "Qty", "Shipment ID", "AWB", "Courier", "RTO Status", "Fwd Freight", "RTO Freight", "VAS", "Other (COD)", "Taxes", "Total RTO Cost", "RTO Date"].map((h) => <TableHead key={h} className="text-slate-400 whitespace-nowrap text-xs">{h}</TableHead>)}
+        </TableRow></TableHeader>
+        <TableBody>
+          {rows.length === 0 ? <TableRow><TableCell colSpan={15} className="h-16 text-center text-slate-500">No RTO shipments</TableCell></TableRow>
+            : rows.map((r, i) => (
+              <TableRow key={i} className="border-white/5 text-xs">
+                <TableCell className="text-slate-200">{r.order_id}{!r.matched && <span className="ml-1 text-[10px] text-amber-400/70">(unmatched)</span>}</TableCell>
+                <TableCell className="text-slate-400">{r.order_date}</TableCell>
+                <TableCell className="tabular-nums">{r.order_value === null ? <span className="text-slate-600 italic">N/A</span> : inr(r.order_value)}</TableCell>
+                <TableCell className="tabular-nums">{r.quantity}</TableCell>
+                <TableCell className="text-slate-500">{r.shipment_id}</TableCell>
+                <TableCell className="text-slate-500">{r.awb || "—"}</TableCell>
+                <TableCell className="text-slate-300">{r.courier}</TableCell>
+                <TableCell><Badge variant="outline" className="bg-red-500/15 text-red-200 border-red-500/25 text-[10px]">{r.rto_status}</Badge></TableCell>
+                <TableCell className="tabular-nums">{dash(r.forward_freight)}</TableCell>
+                <TableCell className="tabular-nums text-red-300">{dash(r.rto_freight)}</TableCell>
+                <TableCell className="text-slate-600 italic">N/A</TableCell>
+                <TableCell className="tabular-nums text-slate-400">{dash(r.other_charges)}</TableCell>
+                <TableCell className="text-slate-600 italic">N/A</TableCell>
+                <TableCell className="tabular-nums font-semibold text-amber-300">{dash(r.total_rto_cost)}</TableCell>
+                <TableCell className="text-slate-400">{r.rto_date || "—"}</TableCell>
+              </TableRow>
+            ))}
+        </TableBody>
+      </Table></div>
+      {data?.note && <p className="text-[11px] text-slate-500 px-4 py-2 border-t border-white/5">{data.note}</p>}
+    </Card>
+  );
+}
+
 export default function BusinessDashboard() {
   const [range, setRange] = useState("all");
   const [cs, setCs] = useState(""); const [ce, setCe] = useState("");
@@ -95,7 +143,14 @@ export default function BusinessDashboard() {
   const { data, isLoading } = useQuery({ queryKey: ["dashboard", start, end], queryFn: async () => (await api.get("/dashboard", { params: { start, end } })).data });
   const { data: st } = useQuery({ queryKey: ["sr-status"], queryFn: async () => (await api.get("/shiprocket/status")).data });
 
-  const k = data?.kpis || {}; const rto = data?.rto || {}; const series = data?.series || [];
+  const [rtoCourier, setRtoCourier] = useState("");
+  const [rtoStatusF, setRtoStatusF] = useState("all");
+  const [rtoProduct, setRtoProduct] = useState("");
+  const { data: rtoTable } = useQuery({ queryKey: ["rto-table", start, end, rtoCourier, rtoStatusF, rtoProduct], queryFn: async () => (await api.get("/dashboard/rto-table", { params: { start, end, courier: rtoCourier || undefined, rto_status: rtoStatusF, product: rtoProduct || undefined } })).data });
+  const { data: billing } = useQuery({ queryKey: ["sr-billing"], queryFn: async () => (await api.get("/shiprocket/billing-status")).data });
+  const { data: recon } = useQuery({ queryKey: ["sr-recon"], queryFn: async () => (await api.get("/dashboard/reconciliation")).data });
+
+  const k = data?.kpis || {}; const rto = data?.rto || {}; const series = data?.series || []; const sc = data?.shipment_cost || {};
   const has = data?.has_orders;
 
   return (
@@ -121,8 +176,8 @@ export default function BusinessDashboard() {
             <Stat l="Net Revenue" v={money(k.net_revenue)} accent testid="kpi-net_revenue" />
             <Stat l="Money Received" v={money(k.money_received)} accent testid="kpi-money_received" />
             <Stat l="To Be Received" v={money(k.money_to_be_received)} accent testid="kpi-money_to_be_received" />
-            <Stat l="Total Shipping Cost" v={money(k.total_shipping)} na={!data?.shipping_available} testid="kpi-total_shipping" />
-            <Stat l="Total RTO Cost" v={money(k.rto_charge)} na={!data?.shipping_available} testid="kpi-rto_charge" />
+            <Stat l="Total Shipment Cost" v={money(k.total_shipment_cost)} na={!data?.shipping_available} testid="kpi-total_shipping" />
+            <Stat l="Total RTO Cost" v={money(k.rto_cost_total)} na={!data?.shipping_available} testid="kpi-rto_charge" />
             <Stat l="RTO Rate" v={has ? `${(rto.rate || 0).toFixed(1)}%` : NA} accent testid="kpi-rto_rate" />
             <Stat l="Avg Order Value" v={money(k.aov)} testid="kpi-aov" />
             <Stat l="Avg Quantity" v={has ? (k.avg_quantity ?? NA) : NA} testid="kpi-avg_quantity" />
@@ -166,20 +221,52 @@ export default function BusinessDashboard() {
           </div>
           <p className="text-xs text-slate-500 flex items-center gap-1.5"><Info className="h-3.5 w-3.5" /> Settlement: {data?.settlement_note}</p>
 
-          {/* SHIPPING */}
-          <H>Shipping Cost</H>
-          {!data?.shipping_available && (
-            <div className="flex items-start gap-2 rounded-lg border border-slate-500/20 bg-slate-500/[0.06] px-4 py-3 text-sm text-slate-300" data-testid="shipping-note"><TriangleAlert className="h-4 w-4 mt-0.5 shrink-0 text-amber-400" /><span>{data?.shipping_note}</span></div>
-          )}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" data-testid="shipping-grid">
-            <Stat l="Forward Shipping" v={money(k.forward_shipping)} na={!data?.shipping_available} testid="ship-forward" />
-            <Stat l="RTO Shipping" v={money(k.rto_charge)} na={!data?.shipping_available} testid="ship-rto" />
-            <Stat l="Total Shipping" v={money(k.total_shipping)} na={!data?.shipping_available} testid="ship-total" />
-            <Stat l="COD Charges" v={money(k.cod_charges)} na={!data?.shipping_available} testid="ship-cod" />
-            <Stat l="Net Rev After Charges" v={money(k.net_revenue_after_charges)} na={!data?.shipping_available} testid="ship-netafter" />
+          {/* TOTAL SHIPMENT COST */}
+          <H>Total Shipment Cost — actual Shiprocket logistics spend</H>
+          <p className="text-xs text-slate-500 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" /> From the full <b className="text-slate-300 mx-1">{cnt(sc.total_shipments)}</b>-shipment dataset (Shiprocket /shipments API) — {cnt(sc.matched_shipments)} matched to orders, {cnt(sc.unmatched_shipments)} unmatched (still counted). Actual charges only; no estimates.</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" data-testid="shipment-cost-grid">
+            <Stat l="Total Shipment Cost" v={money(sc.total_actual_shipment_cost)} accent big testid="sc-total" />
+            <Stat l="Total Forward Freight" v={money(sc.total_forward_freight)} testid="sc-forward" />
+            <Stat l="Total RTO Freight" v={money(sc.total_rto_freight)} testid="sc-rto" />
+            <Stat l="Total COD Charges" v={money(sc.total_cod_charges)} testid="sc-cod" />
+            <Stat l="Total Shipments" v={cnt(sc.total_shipments)} testid="sc-count" />
+            <Stat l="Forward Shipments" v={cnt(sc.forward_shipments)} testid="sc-fwd-count" />
+            <Stat l="RTO Shipments" v={cnt(sc.rto_shipments)} testid="sc-rto-count" />
+            <Stat l="Delivered Shipments" v={cnt(sc.delivered_shipments)} testid="sc-delivered-count" />
+            <Stat l="Avg Cost / Shipment" v={money(sc.avg_cost_per_shipment)} testid="sc-avg" />
+            <Stat l="Avg Forward Freight" v={money(sc.avg_forward_freight)} testid="sc-avg-fwd" />
+            <Stat l="Avg RTO Freight" v={money(sc.avg_rto_freight)} testid="sc-avg-rto" />
+            <Stat l="NDR / VAS / GST / Adj." v="N/A" na testid="sc-na" />
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Stat l="Net Revenue After Charges" v={money(k.net_revenue_after_charges)} testid="ship-netafter" />
             <Stat l="Net Margin After Charges" v={money(k.net_margin_after_charges)} accent testid="ship-margin" />
           </div>
-          <p className="text-xs text-slate-500">Net Margin After Charges = Net Revenue − Shipping − Expenses (excludes product COGS/ads — not true profit).</p>
+          <p className="text-xs text-slate-500">Margin uses only charges attributable to matched orders (apples-to-apples with order revenue). NDR, VAS, freight-GST, fuel surcharge & adjustments are not itemised by the Shiprocket API.</p>
+
+          {/* RTO COST — dedicated */}
+          <H>RTO Cost — how much your RTOs actually cost</H>
+          <div className="rounded-xl border border-red-500/25 bg-gradient-to-br from-red-500/[0.10] to-transparent p-5" data-testid="rto-cost-hero">
+            <p className="text-[11px] uppercase tracking-wide text-red-300/80">Total RTO Cost ({cnt(rto.total)} RTO shipments)</p>
+            <p className="mt-1 text-4xl font-bold tabular-nums text-red-300" data-testid="rto-cost-total">{money(rto.total_rto_cost)}</p>
+            <p className="mt-1 text-xs text-slate-400">= Forward freight on RTO ({money(rto.forward_freight)}) + RTO return freight ({money(rto.rto_freight)}). COD fee shown separately (typically waived on RTO — not added).</p>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" data-testid="rto-cost-grid">
+            <Stat l="Total RTO Shipments" v={cnt(rto.total)} testid="rc-count" />
+            <Stat l="RTO Rate" v={rto.total !== undefined ? `${(rto.rate || 0).toFixed(1)}%` : NA} accent testid="rc-rate" />
+            <Stat l="RTO Order Value" v={money(rto.order_value)} testid="rc-order-value" />
+            <Stat l="Fwd Freight on RTO" v={money(rto.forward_freight)} testid="rc-forward" />
+            <Stat l="RTO Return Freight" v={money(rto.rto_freight)} testid="rc-return" />
+            <Stat l="COD Fee on RTO" v={money(rto.cod_charges)} testid="rc-cod" />
+            <Stat l="VAS on RTO" v="N/A" na testid="rc-vas" />
+            <Stat l="Taxes on RTO" v="N/A" na testid="rc-tax" />
+            <Stat l="Total RTO Cost" v={money(rto.total_rto_cost)} accent testid="rc-total" />
+            <Stat l="Avg RTO Cost / Order" v={money(rto.avg_rto_cost)} accent testid="rc-avg" />
+          </div>
+          <p className="text-xs text-slate-500">Actual charges from Shiprocket /shipments for all {cnt(rto.charge_coverage_of)} RTO shipments ({cnt(rto.charge_coverage)} with billing data). Forward freight & RTO return freight are kept strictly separate — no double counting.</p>
+
+          {/* RTO COST TABLE */}
+          <RtoCostTable data={rtoTable} courier={rtoCourier} setCourier={setRtoCourier} statusF={rtoStatusF} setStatusF={setRtoStatusF} product={rtoProduct} setProduct={setRtoProduct} />
 
           {/* RTO ALERTS */}
           {(data?.alerts || []).length > 0 && (
@@ -214,7 +301,8 @@ export default function BusinessDashboard() {
             { k: "delivered", l: "Delivered", render: (v) => num(v) }, { k: "rto", l: "RTO", render: (v) => num(v) },
             { k: "rto_pct", l: "RTO %", render: (v) => `${v}%` }, { k: "delivery_pct", l: "Delivery %", render: (v) => `${v}%` },
             { k: "revenue", l: "Net Revenue", render: (v) => inr(v) },
-            { k: "avg_forward", l: "Avg Fwd Ship", render: () => <span className="text-slate-600 italic">N/A</span> },
+            { k: "avg_forward", l: "Avg Fwd Freight", render: (v) => (v === null || v === undefined ? <span className="text-slate-600 italic">N/A</span> : inr(v)) },
+            { k: "total_shipping", l: "Logistics Cost", render: (v) => (v === null || v === undefined ? <span className="text-slate-600 italic">N/A</span> : inr(v)) },
           ]} />
 
           {/* PRODUCTS */}
@@ -225,6 +313,64 @@ export default function BusinessDashboard() {
             { k: "aov", l: "AOV", render: (v) => inr(v) }, { k: "delivered", l: "Delivered", render: (v) => num(v) },
             { k: "rto", l: "RTO", render: (v) => num(v) }, { k: "rto_pct", l: "RTO %", render: (v) => `${v}%` },
           ]} />
+
+          {/* RECONCILIATION */}
+          <H>Reconciliation — Dashboard vs Live Shiprocket</H>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="reconciliation-table">
+              {!recon ? <div className="p-6 flex items-center gap-2 text-slate-400 text-sm"><Loader2 className="h-4 w-4 animate-spin" /> Fetching live counts from Shiprocket…</div> : (
+              <>
+              <div className="overflow-x-auto"><Table>
+                <TableHeader><TableRow className="border-white/5 hover:bg-transparent">{["Metric", "Shiprocket (live)", "Dashboard", "Difference"].map((h) => <TableHead key={h} className="text-slate-400">{h}</TableHead>)}</TableRow></TableHeader>
+                <TableBody>
+                  {[["Orders", recon?.orders], ["Shipments", recon?.shipments], ["RTO shipments", recon?.rto], ["Shipments w/ actual charges", recon?.charges]].map(([label, r]) => (
+                    <TableRow key={label} className="border-white/5">
+                      <TableCell className="text-slate-200">{label}</TableCell>
+                      <TableCell className="tabular-nums text-slate-100">{cnt(r?.shiprocket)}</TableCell>
+                      <TableCell className="tabular-nums text-slate-100">{cnt(r?.dashboard)}</TableCell>
+                      <TableCell className={`tabular-nums ${r?.difference ? "text-amber-300" : "text-emerald-400"}`}>{r?.difference === 0 ? "✓ match" : cnt(r?.difference)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table></div>
+              <div className="px-4 py-2 border-t border-white/5 text-[11px] text-slate-500">
+                {recon?.matching?.note} · Matched {cnt(recon?.matching?.matched_to_orders)}/{cnt(recon?.matching?.total_shipments)} shipments.
+              </div>
+              </>
+              )}
+            </Card>
+            <Card className="bg-[#141821] border-white/5 p-4" data-testid="financial-summary">
+              <p className="text-sm font-medium text-slate-200 mb-3">Financial reconciliation status</p>
+              <div className="space-y-2 text-sm text-slate-400">
+                <p>Shiprocket wallet balance: <span className="text-emerald-300 font-medium">{money(recon?.wallet_balance ?? billing?.wallet_balance)}</span></p>
+                <p>Weight discrepancies (billing): <span className="text-slate-200">{cnt(billing?.discrepancy_count)}</span> {billing?.discrepancy_count === 0 && <span className="text-slate-500">(none active)</span>}</p>
+                <p>Statement/passbook ledger API: <span className="text-amber-300">{billing?.statement_ledger_available ? "available" : "not exposed"}</span></p>
+                <p className="text-xs text-slate-500 border-t border-white/5 pt-2 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />{recon?.financial_note}</p>
+              </div>
+            </Card>
+          </div>
+
+          {/* FINANCIAL SOURCE MAP */}
+          <H>Financial Data Source Map</H>
+          <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="source-map-table">
+            <div className="overflow-x-auto"><Table>
+              <TableHeader><TableRow className="border-white/5 hover:bg-transparent">{["Field", "Source (API / field)", "Status", "Note"].map((h) => <TableHead key={h} className="text-slate-400 whitespace-nowrap">{h}</TableHead>)}</TableRow></TableHeader>
+              <TableBody>
+                {(billing?.source_map || []).map((r, i) => {
+                  const ok = r.status === "AVAILABLE";
+                  const partial = r.status.includes("ONLY");
+                  return (
+                    <TableRow key={i} className="border-white/5 text-xs align-top">
+                      <TableCell className="text-slate-200 whitespace-nowrap font-medium">{r.field}</TableCell>
+                      <TableCell className="text-slate-400 font-mono text-[11px]">{r.source}</TableCell>
+                      <TableCell><Badge variant="outline" className={ok ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/25" : partial ? "bg-amber-500/15 text-amber-300 border-amber-500/25" : "bg-slate-500/15 text-slate-400 border-slate-500/25"}>{r.status}</Badge></TableCell>
+                      <TableCell className="text-slate-500 max-w-md whitespace-normal">{r.note}</TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table></div>
+          </Card>
 
           {/* FULFILMENT + SYNC */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

@@ -70,6 +70,7 @@ export default function ShiprocketIntegration() {
 
   const connect = useMutation({ mutationFn: async () => (await api.post("/shiprocket/connect", { email, password })).data, onSuccess: (d) => { toast.success(`Connected: ${d.company_name}`); setPassword(""); qc.invalidateQueries({ queryKey: ["sr-status"] }); }, onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)) });
   const sync = useMutation({ mutationFn: async () => (await api.post("/shiprocket/sync")).data, onSuccess: () => { toast.success("Sync started — importing all orders…"); qc.invalidateQueries({ queryKey: ["sr-status"] }); }, onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)) });
+  const syncCharges = useMutation({ mutationFn: async () => (await api.post("/shiprocket/sync-charges")).data, onSuccess: () => { toast.success("Refreshing actual billing charges from Shiprocket…"); qc.invalidateQueries({ queryKey: ["sr-status"] }); }, onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)) });
   const disconnect = useMutation({ mutationFn: async () => (await api.post("/shiprocket/disconnect")).data, onSuccess: () => { toast.success("Disconnected"); qc.invalidateQueries({ queryKey: ["sr-status"] }); } });
 
   const orders = useMemo(() => {
@@ -102,6 +103,7 @@ export default function ShiprocketIntegration() {
               <div className="text-sm text-slate-300"><p>Account: <span className="text-slate-100 font-medium">{status.company_name || status.api_user}</span></p><p className="text-slate-500 mt-0.5">{status.order_count} orders · last synced {status.last_synced_at_ist || "never"}</p></div>
               <div className="flex gap-2">
                 <Button onClick={() => sync.mutate()} disabled={sync.isPending || syncing} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="sr-sync">{syncing ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />} {syncing ? "Syncing…" : "Sync Now"}</Button>
+                <Button variant="outline" onClick={() => syncCharges.mutate()} disabled={syncCharges.isPending || syncing} className="border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10" data-testid="sr-sync-charges">{syncCharges.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />} Sync Billing</Button>
                 <Button variant="outline" onClick={() => disconnect.mutate()} className="border-white/10" data-testid="sr-disconnect"><Unlink className="h-4 w-4 mr-2" /> Disconnect</Button>
               </div>
             </div>
@@ -150,8 +152,8 @@ export default function ShiprocketIntegration() {
                       <TableCell className="tabular-nums text-emerald-300">{inr(received(o))}</TableCell>
                       <TableCell className="tabular-nums text-amber-300">{inr(pending(o))}</TableCell>
                       <TableCell><Badge variant="outline" className={tone(o.normalized_status)}>{o.normalized_status}</Badge></TableCell>
-                      <TableCell className="text-slate-600 italic">N/A</TableCell>
-                      <TableCell className="text-slate-600 italic">N/A</TableCell>
+                      <TableCell className="tabular-nums text-slate-300">{o.forward_freight != null ? inr(o.forward_freight) : <span className="text-slate-600 italic">N/A</span>}</TableCell>
+                      <TableCell className="tabular-nums text-red-300">{o.rto_freight ? inr(o.rto_freight) : <span className="text-slate-600 italic">—</span>}</TableCell>
                       <TableCell className="text-slate-300">{o.courier_name || "—"}</TableCell>
                       <TableCell className="text-slate-400">{o.awb_number || "—"}</TableCell>
                       <TableCell className="text-slate-400 whitespace-nowrap">{(o.delivered_date || "").slice(0, 10) || "—"}</TableCell>
@@ -170,7 +172,7 @@ export default function ShiprocketIntegration() {
           {!detail ? <div className="py-8 grid place-items-center"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div> : (
             <div className="space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-2">
-                {[["Date", (detail.order_date || "").slice(0, 10)], ["Status", detail.normalized_status], ["Shiprocket status", detail.original_status], ["Quantity", detail.quantity], ["Gross value", inr(detail.payment)], ["Discount", inr(detail.discount)], ["Net revenue", inr(detail.net_revenue)], ["Payment method", detail.payment_method], ["Courier", detail.courier_name || "—"], ["AWB", detail.awb_number || "—"], ["Shipped", (detail.shipped_date || "").slice(0, 10) || "—"], ["Delivered", (detail.delivered_date || "").slice(0, 10) || "—"], ["RTO status", detail.rto_status], ["Forward shipping", <span className="italic text-slate-600">N/A</span>], ["RTO charge", <span className="italic text-slate-600">N/A</span>]].map(([l, v]) => <div key={l} className="flex justify-between border-b border-white/5 py-1"><span className="text-slate-500">{l}</span><span className="text-slate-200">{v}</span></div>)}
+                {[["Date", (detail.order_date || "").slice(0, 10)], ["Status", detail.normalized_status], ["Shiprocket status", detail.original_status], ["Quantity", detail.quantity], ["Gross value", inr(detail.payment)], ["Discount", inr(detail.discount)], ["Net revenue", inr(detail.net_revenue)], ["Payment method", detail.payment_method], ["Courier", detail.courier_name || "—"], ["AWB", detail.awb_number || "—"], ["Zone", detail.sr_zone || "—"], ["Applied wt (kg)", detail.applied_weight ?? "—"], ["Charged wt (kg)", detail.charged_weight ?? "—"], ["Shipped", (detail.shipped_date || "").slice(0, 10) || "—"], ["Delivered", (detail.delivered_date || "").slice(0, 10) || "—"], ["RTO status", detail.rto_status], ["Forward freight", detail.forward_freight != null ? inr(detail.forward_freight) : <span className="italic text-slate-600">N/A</span>], ["RTO return freight", detail.rto_freight ? inr(detail.rto_freight) : <span className="italic text-slate-600">—</span>], ["COD fee", detail.cod_fee != null ? inr(detail.cod_fee) : <span className="italic text-slate-600">—</span>]].map(([l, v]) => <div key={l} className="flex justify-between border-b border-white/5 py-1"><span className="text-slate-500">{l}</span><span className="text-slate-200">{v}</span></div>)}
               </div>
               <div>
                 <p className="text-slate-400 font-medium mt-2 mb-1">Items</p>

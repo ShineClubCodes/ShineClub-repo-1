@@ -143,6 +143,71 @@ def _num(v):
         return 0.0
 
 
+def _charge(v):
+    """Parse a Shiprocket money/weight field -> float, or None when the API
+    genuinely has no value ('N/A', '-', ''). 0.00 is a REAL value, kept as 0.0."""
+    if v is None:
+        return None
+    s = str(v).replace(",", "").strip()
+    if s in ("", "-", "N/A", "NA", "na", "null", "None"):
+        return None
+    try:
+        return round(float(s), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def _map_charges(ch: dict) -> dict:
+    """Normalise the /shipments `charges` block into explicit, non-double-counted
+    financial fields. These are ACTUAL Shiprocket charges (rate-card applied to the
+    courier-verified charged weight) — not estimates."""
+    if not isinstance(ch, dict):
+        ch = {}
+    applied = _charge(ch.get("applied_weight_amount"))
+    charged = _charge(ch.get("charge_weight_amount"))
+    forward = charged if charged is not None else applied
+    rto_charged = _charge(ch.get("charged_weight_amount_rto"))
+    rto_applied = _charge(ch.get("applied_weight_amount_rto"))
+    rto = rto_charged if rto_charged is not None else rto_applied
+    cod = _charge(ch.get("cod_charges"))
+    aw = _charge(ch.get("applied_weight"))
+    cw = _charge(ch.get("charged_weight"))
+    zone = ch.get("zone")
+    return {
+        "forward_freight": forward,                         # actual forward leg freight
+        "forward_freight_applied": applied,                 # freight on entered weight
+        "forward_freight_charged": charged,                 # freight on courier-verified weight
+        "rto_freight": rto,                                 # actual return-leg freight
+        "cod_fee": cod,                                     # actual COD handling fee
+        "freight_charges_raw": _charge(ch.get("freight_charges")),
+        "sr_zone": zone if zone not in ("N/A", "-", "", None) else None,
+        "applied_weight": aw,
+        "charged_weight": cw,
+        "weight_discrepancy": (round(cw - aw, 3) if (cw is not None and aw is not None) else None),
+        "has_actual_charges": any(x is not None for x in (forward, rto, cod)),
+    }
+
+
+# Financial-data availability map — proven live against this API user's account.
+FINANCIAL_SOURCE_MAP = [
+    {"field": "Forward Freight", "source": "/shipments → charges.charge_weight_amount (fallback applied_weight_amount)", "status": "AVAILABLE", "note": "Actual freight on courier-verified charged weight."},
+    {"field": "RTO Return Freight", "source": "/shipments → charges.charged_weight_amount_rto (fallback applied_weight_amount_rto)", "status": "AVAILABLE", "note": "Actual return-leg freight for RTO shipments."},
+    {"field": "COD Charges", "source": "/shipments → charges.cod_charges", "status": "AVAILABLE", "note": "Per-shipment COD handling fee (rate-card)."},
+    {"field": "Shipping Zone", "source": "/shipments → charges.zone", "status": "AVAILABLE", "note": "Zone A–E used for the rate slab."},
+    {"field": "Applied / Charged Weight", "source": "/shipments → charges.applied_weight, charged_weight", "status": "AVAILABLE", "note": "Enables per-shipment weight-discrepancy visibility."},
+    {"field": "Weight Discrepancy", "source": "/billing/discrepancy", "status": "AVAILABLE", "note": "Endpoint live; currently empty — no active weight disputes on this account."},
+    {"field": "Wallet Balance", "source": "/account/details/wallet-balance", "status": "AVAILABLE", "note": "Current prepaid wallet balance."},
+    {"field": "COD Remittance (per order)", "source": "/orders/show → remittance_status / remittance_date / remittance_utr", "status": "AVAILABLE ONLY THROUGH ANOTHER SHIPROCKET API", "note": "Per-order remittance status only; no bulk list endpoint."},
+    {"field": "VAS Charges", "source": "orders → other_charges / giftwrap_charges", "status": "NOT AVAILABLE", "note": "Returns 0.00 for this account — no VAS billed via API."},
+    {"field": "GST / Taxes on freight", "source": "shipments.tax / orders.tax", "status": "NOT AVAILABLE", "note": "Returns 0.00 — freight GST is not itemised in the API."},
+    {"field": "NDR Charges", "source": "—", "status": "NOT AVAILABLE", "note": "No API field for NDR-specific charges."},
+    {"field": "Fuel Surcharge", "source": "—", "status": "NOT AVAILABLE", "note": "Bundled inside freight; not itemised."},
+    {"field": "Statement / Passbook Ledger", "source": "/account/details/statement", "status": "AVAILABLE ONLY THROUGH EXPORT/REPORT", "note": "API returns only the wallet-balance opening row — no transaction line items. Download from Shiprocket panel → Billing → Passbook."},
+    {"field": "Settlement Amounts", "source": "/orders/processing/cod-remittance", "status": "NOT AVAILABLE", "note": "Endpoint returns 404. Download from Shiprocket panel → COD → Remittance report."},
+    {"field": "Adjustments / Credits / Debits", "source": "statement ledger", "status": "AVAILABLE ONLY THROUGH EXPORT/REPORT", "note": "Not exposed via API; download from Shiprocket panel → Billing."},
+]
+
+
 _PII_TERMS = ("customer", "billing", "email", "phone", "address", "pincode",
               "latitude", "longitude", "recipient", "consignee")
 _PII_KEYS = {"pickup_boy_name", "pickup_boy_contact_no",
@@ -355,6 +420,159 @@ async def _set_progress(**fields):
     await db.shiprocket_config.update_one({"_id": CONFIG_ID}, {"$set": {f"sync.{k}": v for k, v in fields.items()}})
 
 
+async def _fetch_shipments(cfg):
+    """Pull ALL shipments (paginated). The /shipments endpoint is the AUTHORITATIVE
+    source for logistics: it carries the actual billing charges block, status, courier
+    (via order), AWB and per-shipment products — and is more complete than /orders."""
+    rows_all = []
+    page = 1
+    while page < 80:
+        data = await _sr(cfg, "GET", "/shipments", params={"per_page": 100, "page": page})
+        rows = data.get("data") if isinstance(data, dict) else (data or [])
+        rows = rows or []
+        rows_all.extend(rows)
+        if len(rows) < 100:
+            break
+        page += 1
+    return rows_all
+
+
+_ORDINAL = re.compile(r"(\d+)(st|nd|rd|th)")
+
+
+def _ship_date(v):
+    """Parse the /shipments 'created_at' (e.g. '17th Apr 2026 09:15 PM') -> ISO."""
+    if not v:
+        return None
+    s = _ORDINAL.sub(r"\1", str(v).strip())
+    for fmt in ("%d %b %Y %I:%M %p", "%d %B %Y %I:%M %p", "%d %b %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(s, fmt).isoformat()
+        except ValueError:
+            continue
+    return _date(v)
+
+
+def _map_shipment(s: dict) -> dict:
+    """Map a raw /shipments row -> stored shipment doc (NO customer PII)."""
+    ch = _map_charges(s.get("charges") or {})
+    status = s.get("status") or ""
+    norm = normalize_status(status)
+    products = [{"name": p.get("name"), "sku": p.get("channel_sku") or p.get("sku"),
+                 "quantity": int(_num(p.get("quantity") or p.get("units") or 0))}
+                for p in (s.get("products") or [])]
+    method = (s.get("payment_method") or "").strip().lower()
+    return {
+        "shipment_id": str(s.get("id") or ""),
+        "sr_order_id": str(s.get("order_id") or ""),
+        "awb_number": s.get("awb") or None,
+        "channel_id": str(s.get("channel_id") or "") or None,
+        "channel_name": s.get("channel_name"),
+        "payment_method": method or None,
+        "is_cod": method == "cod",
+        "original_status": status,
+        "normalized_status": norm,
+        "is_rto": norm in RTO_STATUSES,
+        "shipment_date": _ship_date(s.get("created_at")),
+        "products": products,
+        "sr_zone": ch["sr_zone"],
+        "applied_weight": ch["applied_weight"],
+        "charged_weight": ch["charged_weight"],
+        "weight_discrepancy": ch["weight_discrepancy"],
+        "forward_freight": ch["forward_freight"],
+        "forward_freight_applied": ch["forward_freight_applied"],
+        "forward_freight_charged": ch["forward_freight_charged"],
+        "rto_freight": ch["rto_freight"],
+        "cod_fee": ch["cod_fee"],
+        "freight_charges_raw": ch["freight_charges_raw"],
+        "has_actual_charges": ch["has_actual_charges"],
+        "source": "shiprocket",
+    }
+
+
+async def _sync_charges(cfg, progress: bool = True) -> dict:
+    """AUTHORITATIVE logistics sync from /shipments:
+    1) store EVERY shipment (all ~954, PII-free) into the `shipments` collection,
+       linking to an order by sr_order_id / AWB where possible (unmatched kept),
+    2) also enrich the matched `orders` with actual freight/RTO/COD (for order views).
+    """
+    if progress:
+        await _set_progress(phase="shipments", message="Fetching all shipments & actual billing charges…")
+    rows_all = await _fetch_shipments(cfg)
+
+    # order lookup for matching (order value comes from the authoritative /orders data)
+    order_by_srid, order_by_awb = {}, {}
+    async for o in db.orders.find({"source_system": "shiprocket"},
+                                  {"shiprocket_order_id": 1, "external_order_id": 1,
+                                   "awb_number": 1, "payment": 1, "courier_name": 1}):
+        srid = str(o.get("shiprocket_order_id") or "")
+        awb = str(o.get("awb_number") or "")
+        if srid:
+            order_by_srid[srid] = o
+        if awb:
+            order_by_awb[awb] = o
+
+    seen_ship_ids = set()
+    total = matched = with_fwd = with_rto = 0
+    order_charge_updates = {}
+    for s in rows_all:
+        sid = str(s.get("id") or "")
+        if not sid or sid in seen_ship_ids:
+            continue
+        seen_ship_ids.add(sid)
+        total += 1
+        doc = _map_shipment(s)
+        # match to an order
+        srid = doc["sr_order_id"]
+        awb = str(doc["awb_number"] or "")
+        mo = order_by_srid.get(srid) or (order_by_awb.get(awb) if awb else None)
+        if mo:
+            matched += 1
+            doc["matched"] = True
+            doc["order_external_id"] = mo.get("external_order_id")
+            doc["order_value"] = mo.get("payment") or 0
+            doc["courier_name"] = mo.get("courier_name")
+            # remember best charges for the order enrichment
+            order_charge_updates[str(mo["_id"])] = doc
+        else:
+            doc["matched"] = False
+            doc["order_external_id"] = None
+            doc["order_value"] = None
+            doc["courier_name"] = None
+        if doc["forward_freight"]:
+            with_fwd += 1
+        if doc["rto_freight"]:
+            with_rto += 1
+        await db_layer.upsert_external("shipments", "shiprocket", sid, doc,
+                                       raw_payload=_strip_pii(s))
+
+    # enrich matched orders with actual charges (keeps order-level views accurate)
+    orders_updated = 0
+    for oid_str, doc in order_charge_updates.items():
+        upd = {
+            "forward_freight": doc["forward_freight"], "rto_freight": doc["rto_freight"],
+            "cod_fee": doc["cod_fee"], "sr_zone": doc["sr_zone"],
+            "applied_weight": doc["applied_weight"], "charged_weight": doc["charged_weight"],
+            "weight_discrepancy": doc["weight_discrepancy"],
+            "has_actual_charges": doc["has_actual_charges"],
+            "forward_shipping_charge": doc["forward_freight"] or 0.0,
+            "rto_charge": doc["rto_freight"] or 0.0,
+            "cod_charges": doc["cod_fee"] or 0.0,
+            "shipment_id": doc["shipment_id"],
+            "charges_source": "shiprocket /shipments API",
+            "charges_synced_at": now_iso(), "updated_at": now_iso(),
+        }
+        from bson import ObjectId
+        await db.orders.update_one({"_id": ObjectId(oid_str)}, {"$set": upd})
+        orders_updated += 1
+
+    if progress:
+        await _set_progress(message=f"Processed {total} shipments ({matched} matched to orders)")
+    return {"shipments_processed": total, "shipments_matched": matched,
+            "shipments_unmatched": total - matched, "orders_enriched": orders_updated,
+            "with_forward_freight": with_fwd, "with_rto_freight": with_rto}
+
+
 async def _run_sync(incremental: bool):
     cfg = await _get_config()
     log_id = await db_layer.start_sync("shiprocket", "orders", "incremental" if incremental else "full")
@@ -394,6 +612,14 @@ async def _run_sync(incremental: bool):
             if (total_pages and page >= total_pages) or not rows or len(rows) < params_base["per_page"]:
                 break
             page += 1
+
+        # ---- actual billing charges from /shipments (real freight/RTO/COD) ----
+        try:
+            ch_stats = await _sync_charges(cfg)
+            logger.info(f"Shiprocket charges sync: {ch_stats}")
+        except Exception as e:
+            errors.append(f"charges: {e}")
+            logger.error(f"Shiprocket charges sync failed: {e}")
 
         # ---- background tracking enrichment ----
         await _set_progress(phase="enrich", message="Enriching fulfilment/RTO tracking…")
@@ -481,6 +707,72 @@ async def sync_progress(user=Depends(get_current_user)):
     if not cfg:
         raise HTTPException(status_code=400, detail="Shiprocket not connected")
     return cfg.get("sync") or {"running": False}
+
+
+@shiprocket_router.post("/sync-charges")
+async def sync_charges(user=Depends(get_current_user)):
+    """Refresh ONLY the actual billing charges (freight/RTO/COD) from /shipments,
+    without a full order re-sync. Runs in the background; poll /sync/progress."""
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Shiprocket not connected")
+    if _sync_lock.locked():
+        raise HTTPException(status_code=409, detail="A sync is already running")
+
+    async def _guarded():
+        async with _sync_lock:
+            await _set_progress(running=True, finished=False, phase="shipments", done=0, total=0,
+                                message="Fetching all shipments & actual billing charges…")
+            try:
+                stats = await _sync_charges(cfg)
+                await _set_progress(running=False, finished=True, phase="done",
+                                    message=f"Shipments processed — {stats['shipments_processed']} "
+                                            f"({stats['shipments_matched']} matched, "
+                                            f"{stats['with_forward_freight']} with freight)")
+            except Exception as e:
+                await _set_progress(running=False, finished=True, phase="done",
+                                    message=f"Shipments sync failed: {e}")
+
+    asyncio.create_task(_guarded())
+    return {"started": True}
+
+
+@shiprocket_router.get("/billing-status")
+async def billing_status(user=Depends(get_current_user)):
+    """Live availability of Shiprocket financial data + the financial source map."""
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Shiprocket not connected")
+    wallet, discrepancies, statement_available = None, [], False
+    try:
+        w = await _sr(cfg, "GET", "/account/details/wallet-balance")
+        wallet = _charge((w.get("data") or {}).get("balance_amount"))
+    except Exception:
+        pass
+    try:
+        d = await _sr(cfg, "GET", "/billing/discrepancy", params={"page": 1, "per_page": 50})
+        discrepancies = _strip_pii(d.get("data") or [])[:50]
+    except Exception:
+        pass
+    try:
+        s = await _sr(cfg, "GET", "/account/details/statement", params={"page": 1, "per_page": 50})
+        rows = s.get("data") or []
+        statement_available = any(
+            (r.get("transaction_id") or r.get("debit_amount") or r.get("credit_amount")) for r in rows)
+    except Exception:
+        pass
+    orders_with_charges = await db.orders.count_documents(
+        {"source_system": "shiprocket", "has_actual_charges": True})
+    total_orders = await db.orders.count_documents({"source_system": "shiprocket"})
+    return {
+        "wallet_balance": wallet,
+        "discrepancies": discrepancies,
+        "discrepancy_count": len(discrepancies),
+        "statement_ledger_available": statement_available,
+        "orders_with_actual_charges": orders_with_charges,
+        "total_orders": total_orders,
+        "source_map": FINANCIAL_SOURCE_MAP,
+    }
 
 
 # --------------------------------------------------------------------------- #

@@ -1,0 +1,30 @@
+{
+  "summary": "Full E2E validation of the new shipments-authoritative Business Dashboard, RTO Cost panel/table, Total Shipment Cost panel, Reconciliation, Financial Data Source Map and Shiprocket Sync Billing feature. Backend: 9/9 pytest passed (tests/test_rto_shipments.py) — /api/dashboard returns exact target numbers (total_shipment_cost=₹1,60,329, rto_cost_total=₹37,749, shipment_cost.total=954/matched=369/unmatched=585, rto.total=165, forward_freight~23,786, rto_freight~13,963, avg_rto_cost~229), /api/dashboard/rto-table returns 165 rows for all-time and reduces on rto_status filter, /api/dashboard/reconciliation returns live (Orders 372 vs 369, Shipments 954=954 match, RTO 165=165 match, Shipments with actual charges 954 vs 793), /api/shiprocket/billing-status returns wallet_balance and 15-row source_map with statement_ledger_available=false, POST /api/shiprocket/sync-charges returns {started:true}. PII scan on dashboard, rto-table, orders and shipments payloads — no customer_name/email/phone/address/pincode fields present. Frontend: admin login + httpOnly cookies OK; Business Dashboard renders shipment-cost-grid (sc-total=₹1,60,329), rto-cost-hero (rto-cost-total=₹37,749 in red), rto-cost-grid, rto-cost-table (165 rows initial, 155 after 'RTO Received' tab); rto-tab-all/RTO Initiated/RTO In Transit/RTO Received present; rto-courier-filter and rto-product-filter present; reconciliation-table populates within ~10s with correct match rows; source-map-table renders 15 rows. Shiprocket page shows 'Shipments processed — 954 (369 matched, 793 with freight)', Sync Now + Sync Billing (data-testid sr-sync-charges) buttons present, orders table shows real Fwd Ship freight values (₹65, ₹162, ₹177 …) for Picked Up rows instead of N/A. All regression dashboard sections (Executive KPIs, Revenue, charts, Sales sidebar) still render.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "BusinessDashboard charts", "issues": ["Recharts ResponsiveContainer still emits repeated 'width(-1)/height(-1)' warnings on mount (carried over from iteration 7). Non-blocking."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_rto_shipments.py",
+    "/app/test_reports/pytest/rto_shipments.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "dashboard.py _shipment_metrics correctly separates forward_freight (charge_weight_amount on RTO shipments) from rto_freight (charged_weight_amount_rto) — no double counting; COD fee reported separately and NOT summed into rto_cost_total, matching the stated formula.",
+    "/api/dashboard/reconciliation makes a live Shiprocket fetch — took ~8-12s in this run; consider caching last successful result for a short TTL so the UI doesn't block on every visit.",
+    "shiprocket_integration.py _map_shipment strips PII before persisting to the `shipments` collection; verified endpoints emit no customer_name/email/phone/address/pincode.",
+    "BusinessDashboard.jsx is now ~400 lines — still under the 700-line guideline but the RtoCostTable subcomponent could be extracted for reuse.",
+    "Reconciliation shows 954 vs 793 shipments-with-actual-charges (161 diff). This is expected (unmatched or zero-charge shipments) and correctly surfaced by the reconciliation view rather than hidden."
+  ],
+  "updated_files": ["/app/backend/tests/test_rto_shipments.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (admin)",
+  "seed_data_creation": "None. Used the already-synced 954 shipments and 369 orders.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Shipments collection is authoritative for logistics/RTO cost (954 docs, PII-stripped). Dashboard aggregates it via _shipment_metrics. Use range 2024-01-01 to 2026-12-31 or the 'All Time' button to see all data (real dates are Apr-Aug 2026). Reconciliation and billing-status endpoints hit live Shiprocket — allow 15s timeouts. Do NOT trigger a full re-sync; sync-charges runs in background. RTO cost formula: forward_freight_on_RTO + RTO_return_freight (COD shown separately). VAS/GST/NDR intentionally N/A."
+}

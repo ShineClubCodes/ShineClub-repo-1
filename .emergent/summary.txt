@@ -1,0 +1,128 @@
+<analysis>**original_problem_statement**: 
+Internal BI & profitability dashboard for e-commerce brand ShineClub. The core requirement for Phase 2 has fundamentally shifted: completely REMOVE Shopify and replace it with a LIVE Shiprocket integration as the single source of truth for orders, revenue, shipping, RTO, and collection data. Strict constraints: DO NOT import, store, or display any customer PII (personally identifiable information). The dashboard needs accurate Revenue, Money Flow, Shipping Cost, RTO, Courier, and Product analytics based purely on Shiprocket API data. 
+
+**User's preferred language**: English
+*(Note for next agent: Please respond in English only)*
+
+**what currently exists?**: 
+A fully functional React + FastAPI + MongoDB dashboard application. Shopify has been completely eradicated from the codebase. A live Shiprocket integration is fully active, handling auth, idempotent data sync (with pagination), and webhooks. The Business Dashboard calculates gross/net revenue, money received vs. pending, RTO analytics, courier performance, and product analytics using real Shiprocket order data. A privacy enforcement layer actively strips all customer PII from raw database payloads.
+
+**Last working item**: 
+    - Last item agent was working: Validating the full historical order sync count, wiring Shiprocket billing/freight charge fields to the dashboard, adding a Net Margin After Charges KPI, setting up RTO Alerts (for couriers/products above a specific RTO %), and stripping newly discovered PII from the MongoDB .
+    - Status: USER VERIFICATION PENDING
+    - Agent Testing Done: Y
+    - Which testing method agent to use?: Frontend testing agent / curl / python -c / screenshot tool
+    - User Testing Done: N
+
+**All Pending/In progress Issue list**: 
+None. The app is fully stable based on the latest iteration. (Note: Shipping costs currently display as N/A because the user's live Shiprocket API account genuinely returns  for all freight/charge fields. The backend is already wired to auto-populate these values the moment Shiprocket begins returning actual freight data).
+
+**In progress Task List**: 
+None.
+
+**Upcoming and Future Tasks**:
+Upcoming Tasks:
+- Razorpay integration for accurate payment gateway fees (P2).
+- Meta Ads integration for accurate CAC and ROAS (P2).
+
+Future Tasks:
+- Advanced true Net Profit / Unit Economics calculation engine (incorporating Razorpay & Meta costs once integrated) (P2).
+- Weekly email digest for key metrics (orders, net revenue, RTO rate, high-RTO alerts) (P2).
+
+**Completed work in this session**:
+- Complete removal of Shopify from codebase, DB, and UI (DONE)
+- Shiprocket Live API integration including OAuth, Sync, and Pagination (DONE)
+- Shiprocket webhook receiver implementation at a neutral path (DONE)
+- Rebuilt Business Dashboard for Shiprocket real-data (Executive, Revenue, Money Flow, Shipping, RTO, Courier, Product) (DONE)
+- Date parsing fixed for Shiprocket's human-readable dates to ISO (DONE)
+- Order  field mapping to capture true Shiprocket  (DONE)
+- PII-stripping logic to ensure no customer details are stored in DB  (DONE)
+- Net Margin calculation and RTO Alerts for couriers/products (DONE)
+
+**Earlier issues found/mentioned but not fixed**:
+None. 
+
+**Known issue recurrence from previous fork**:
+  - Issue recurrence in previous fork: None
+  - Recurrence count: 0
+  - Status: RESOLVED
+
+**Code Architecture**:
+
+
+**Key Technical Concepts**:
+- Frontend: React, Tailwind, Recharts, Shadcn UI
+- Backend: FastAPI, PyJWT, httpx
+- Database: MongoDB (Motor Async)
+- AI Integration: Emergent LLM Key (used for Native Expenses AI).
+
+**key DB schema**:
+  - : {external_order_id, order_date, quantity, subtotal, discount, net_revenue, payment, payment_method, original_shiprocket_status, normalized_status, courier_name, awb_number, delivered_date, rto_status, items, raw_payload (PII stripped)}
+  - : {order_id, status, event_date, source}
+  - : {api_email, api_password, token, webhook_token}
+  - : {source_system, status, records_processed, errors}
+  - : {date, description, amount, category, ai_category}
+
+**changes in tech stack**:
+- Removed Shopify references completely.
+
+**All files of reference**:
+-  (Handles Shiprocket sync, webhook validation, and PII-stripping)
+-  (Handles heavy MongoDB aggregation pipelines for Revenue, RTO, Money Flow, etc.)
+-  (Connection and Sync UI)
+-  (Primary UI rendering the BI stats)
+
+**Areas that need refactoring**:
+- None currently; the dashboard was just entirely refactored from mock data/Shopify over to live Shiprocket data.
+
+**key api endpoints**:
+- 
+- 
+- 
+-  (With CSV export)
+-  (Shiprocket Webhook Receiver - NOTE: Path must remain neutral, no 'shiprocket' in URL)
+-  (Comprehensive metrics endpoints)
+
+**Critical Info for New Agent**:
+- **NO SHOPIFY:** The user explicitly commanded the complete removal of Shopify. Do not reintroduce it.
+- **NO PII:** Do not import, store, or display customer names, emails, phones, or addresses. A PII-stripper is actively implemented in . Keep it intact.
+- **Shiprocket Webhooks:** Shiprocket strictly blocks webhook URLs containing the words , , , or . The webhook path is deliberately set to . Do not change this to include the integration name.
+- **Freight/Shipping Costs:** Shiprocket's API currently returns  for all freight and shipping charges in this user's account. The dashboard correctly identifies this and displays  instead of zero to prevent false margin calculations. Do not attempt to fake or estimate this data.
+- **Order Dates:** Shiprocket returns dates in human-readable format (e.g., ). A robust date parser is active in the backend to convert these to ISO strings for DB sorting/filtering. 
+
+**documents and test reports created in this job**:
+- 
+
+**Last 10 User Messages and any pending HUMAN messages**:
+- *Message 200*: (COMPLETED) User requested to finish the Shiprocket tasks: re-sync to 500+ orders, wire billing API for true freight costs, add net margin calculation, and set up RTO alerts.
+- *Message 180*: (COMPLETED) User commanded to completely remove Shopify and make Shiprocket the sole source of truth. Laid out extensive rules for order data, RTO tracking, money flow, and PII removal.
+- *Message 163*: (COMPLETED) User pointed out payment column was 0 and requested new dashboard panels for money received/to-be-received and shipping costs.
+- *Message 157*: (COMPLETED) User reported the webhook address was not allowed by Shiprocket.
+- *Message 149*: (COMPLETED) User requested changing subtotal to payment and capturing the actual paid order value.
+- *Message 118*: System reminder to use real admin email.
+- *Message 115*: (COMPLETED) User initiated the massive pivot to Shiprocket, outlining strict data requirements and Shopify's removal.
+- *Message 103*: (COMPLETED) User confirmed releasing the app and reinstalling regarding Shopify scope issues.
+- *Message 80*: User asked for workarounds to Shopify's missing scopes.
+- *Message 53*: User agreed to grant scopes and sync Shopify. 
+
+**Project Health Check**:
+- Broken: None
+- Mocked: None. Entire app runs on live external APIs (Shiprocket) or user input (Expenses).
+
+**3rd Party Integrations**:
+- Emergent LLM Key: Used for Native AI Expense Tracker Categorization (Active/Verified).
+- Shiprocket: API User Credentials required. Set up via the UI. Replaced Shopify entirely. (Active/Verified).
+
+**Testing status**:
+- Testing agent used after significant changes: YES
+- Troubleshoot agent used after agent stuck in loop: NO
+- Test files created: None explicitly in the last batch, relying on curl/screenshot/python-c verification.
+- Known regressions: None. 
+
+**Credentials to test flow**:
+- Email: 
+- Password: 
+- Shiprocket Credentials: API User email and password (To be entered via Frontend UI, do NOT hardcode).
+
+**What agent forgot to execute**:
+The agent completed all assigned tasks perfectly. The only pending item is for the **user** to paste the generated webhook URL () into their live Shiprocket dashboard to enable real-time tracking updates.</analysis>
