@@ -1,0 +1,46 @@
+# ShineClub BI & Profitability — PRD
+
+## Original problem statement
+Internal BI & profitability dashboard for e-commerce brand ShineClub. Will
+eventually connect Shopify, Shiprocket, Razorpay, Meta Ads and Excel/manual
+expenses to determine true daily/weekly/monthly performance by reconciling
+orders, payments, fulfilment, ad spend, product/shipping costs, refunds, RTO
+and expenses. Phase 1: design robust DB architecture + schema first — no
+external integrations, no AI, no complex dashboard yet.
+
+## User choices
+- Auth: JWT custom (email + password)
+- Scale: single brand, INR only
+- Deliverable: schema doc + implemented models & CRUD APIs + seeded sample data + simple verification UI
+- Seed mock data: yes
+- Reconciliation fallback: both (attempt fallback keys, then flag unmatched)
+
+## Architecture
+- Backend: FastAPI + Motor (MongoDB). Modular: database.py, models.py (BaseDocument + 13 models), auth.py (JWT httpOnly cookies), crud.py (generic CRUD factory over ENTITIES registry), seed.py, server.py (indexes + startup seed + /api/stats/overview).
+- Frontend: React + shadcn/ui + react-query. AuthContext, Login, Dashboard (Overview KPIs + per-collection tables driven by config/entities.js).
+- Schema doc: /app/memory/SCHEMA_ARCHITECTURE.md
+
+## Data model (13 collections)
+users, orders, order_items, products, payments, refunds, shipments, ad_spend,
+expenses, settlements, reconciliation_records, daily_summaries, sync_logs.
+Every external record keeps source_system + external_id; shopify_order_id is the
+cross-system reconciliation key; match_status/match_method/match_confidence
+support fallback matching (order #1006 seeded with missing Shopify ID).
+
+## Implemented (2026-06)
+- JWT auth (login/me/logout/refresh/forgot/reset, brute-force lockout, admin seed)
+- 13 Pydantic models with ObjectId->id mapping (BaseDocument)
+- Generic CRUD (list/get/create/update/delete) for 12 business entities, all auth-protected, with shopify_order_id & source_system filters
+- /api/stats/overview (counts, period totals, daily summaries, unmatched count)
+- Idempotent sample data seeding (6 orders incl. 1 RTO + 1 fallback-matched)
+- Verification UI: login + overview + per-entity tables
+- Indexes: unique users.email & daily_summaries.date, shopify_order_id + source_system on all business collections, TTL on reset tokens
+- Tested: 35/35 backend + full frontend E2E, 100%
+
+## Personas
+- ShineClub owner/ops (admin): view reconciled data, verify schema correctness
+
+## Backlog (later phases)
+- P0: Shopify/Razorpay/Shiprocket/Meta ingestion + upsert on (source_system, external_id); reconciliation engine implementing the fallback flow
+- P1: charts/dashboard for daily/weekly/monthly P&L, ROAS/NC-ROAS; Excel expense import
+- P2: AI insights/anomaly detection; role-based team access; alerts on unmatched records

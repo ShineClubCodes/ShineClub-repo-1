@@ -1,0 +1,89 @@
+from dotenv import load_dotenv
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / ".env")
+
+import os
+import logging
+
+from fastapi import FastAPI, APIRouter, Depends
+from starlette.middleware.cors import CORSMiddleware
+
+from database import db
+from auth import auth_router, get_current_user, seed_admin
+from crud import all_crud_routers, ENTITIES
+from seed import seed_sample_data
+
+app = FastAPI(title="ShineClub BI API")
+api_router = APIRouter(prefix="/api")
+
+
+@api_router.get("/")
+async def root():
+    return {"message": "ShineClub BI API", "status": "ok"}
+
+
+@api_router.get("/stats/overview")
+async def stats_overview(user=Depends(get_current_user)):
+    """Counts per collection + recent daily summaries for the verification UI."""
+    counts = {"users": await db.users.count_documents({})}
+    for _, collection, _, _ in ENTITIES:
+        counts[collection] = await db[collection].count_documents({})
+
+    summaries = await db.daily_summaries.find().sort("date", -1).to_list(30)
+    for s in summaries:
+        s["id"] = str(s.pop("_id"))
+
+    totals = {
+        "net_revenue": round(sum(s.get("net_revenue", 0) for s in summaries), 2),
+        "net_profit": round(sum(s.get("net_profit", 0) for s in summaries), 2),
+        "ad_spend": round(sum(s.get("ad_spend", 0) for s in summaries), 2),
+        "product_cost": round(sum(s.get("product_cost", 0) for s in summaries), 2),
+        "shipping_cost": round(sum(s.get("shipping_cost", 0) for s in summaries), 2),
+        "rto_cost": round(sum(s.get("rto_cost", 0) for s in summaries), 2),
+    }
+    unmatched = await db.reconciliation_records.count_documents(
+        {"match_status": {"$ne": "matched"}})
+    return {"counts": counts, "totals": totals, "daily_summaries": summaries,
+            "unmatched_reconciliations": unmatched}
+
+
+# mount routers
+app.include_router(auth_router, prefix="/api")
+for r in all_crud_routers():
+    api_router.include_router(r)
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[os.environ.get("FRONTEND_URL", "http://localhost:3000")],
+    allow_origin_regex=r"https://.*\.preview\.emergentagent\.com",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger(__name__)
+
+
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=3600)
+    await db.login_attempts.create_index("identifier")
+    for _, collection, _, _ in ENTITIES:
+        await db[collection].create_index("shopify_order_id")
+        await db[collection].create_index("source_system")
+    await db.orders.create_index("external_id")
+    await db.daily_summaries.create_index("date", unique=True)
+    await seed_admin()
+    await seed_sample_data()
+    logger.info("Startup complete: indexes, admin and sample data ready.")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    db.client.close() if hasattr(db, "client") else None
