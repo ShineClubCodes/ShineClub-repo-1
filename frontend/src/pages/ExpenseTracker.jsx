@@ -20,7 +20,7 @@ import {
 import { toast } from "sonner";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, LineChart, Line, XAxis, YAxis, CartesianGrid, Legend } from "recharts";
 import {
-  Plus, Upload, Sparkles, Loader2, Trash2, Search, AlertTriangle, Repeat, Send,
+  Plus, Upload, Sparkles, Loader2, Trash2, Search, Repeat, Send,
 } from "lucide-react";
 
 const inr = (n) =>
@@ -52,6 +52,7 @@ export default function ExpenseTracker() {
   const [addOpen, setAddOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [analysisOpen, setAnalysisOpen] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
 
   const [start, end] = useMemo(() => computeRange(dateKind, customStart, customEnd), [dateKind, customStart, customEnd]);
 
@@ -96,9 +97,9 @@ export default function ExpenseTracker() {
     mutationFn: async ({ id, category }) => (await api.put(`/expenses/${id}`, { category })).data,
     onSuccess: () => { toast.success("Category updated"); invalidate(); },
   });
-  const resolveDup = useMutation({
-    mutationFn: async ({ ids, action }) => (await api.post("/expenses/duplicates/resolve", { ids, action })).data,
-    onSuccess: (_, v) => { toast.success(v.action === "recurring" ? "Marked as recurring expense" : "Dismissed — not a duplicate"); invalidate(); },
+  const clearAll = useMutation({
+    mutationFn: async () => (await api.delete("/expenses")).data,
+    onSuccess: (d) => { toast.success(`Cleared ${d.deleted} expenses`); setClearOpen(false); invalidate(); },
     onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)),
   });
 
@@ -149,6 +150,26 @@ export default function ExpenseTracker() {
               </Button>
             </DialogTrigger>
             <AnalysisDialog params={params} open={analysisOpen} />
+          </Dialog>
+
+          <Dialog open={clearOpen} onOpenChange={setClearOpen}>
+            <DialogTrigger asChild>
+              <Button variant="outline" data-testid="clear-all-button"
+                className="border-red-500/30 text-red-300 hover:bg-red-500/10">
+                <Trash2 className="h-4 w-4 mr-1.5" /> Clear All
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="bg-[#141821] border-white/10 text-slate-100">
+              <DialogHeader><DialogTitle>Clear all expenses?</DialogTitle></DialogHeader>
+              <p className="text-sm text-slate-400">This permanently deletes ALL recorded expenses so you can freshly upload. This cannot be undone.</p>
+              <DialogFooter>
+                <Button variant="ghost" onClick={() => setClearOpen(false)}>Cancel</Button>
+                <Button disabled={clearAll.isPending} onClick={() => clearAll.mutate()}
+                  className="bg-red-500 text-white hover:bg-red-400" data-testid="clear-all-confirm">
+                  {clearAll.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />} Delete everything
+                </Button>
+              </DialogFooter>
+            </DialogContent>
           </Dialog>
         </div>
       </div>
@@ -221,32 +242,15 @@ export default function ExpenseTracker() {
       {/* monthly trends */}
       <MonthlyTrends data={trends} />
 
-      {/* recurring + duplicates */}
-      {(stats?.recurring?.length > 0 || stats?.duplicates?.length > 0) && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* recurring */}
+      {stats?.recurring?.length > 0 && (
+        <div className="grid grid-cols-1 gap-4">
           <Card className="p-5 bg-[#141821] border-white/5" data-testid="recurring-section">
             <p className="text-sm font-medium mb-3 flex items-center gap-1.5"><Repeat className="h-4 w-4 text-blue-400" /> Recurring Expenses</p>
             {stats?.recurring?.length ? stats.recurring.map((r, i) => (
               <div key={i} className="flex justify-between text-sm py-1">
                 <span className="text-slate-300">{r.description} <span className="text-slate-500">×{r.count}</span></span>
                 <span className="tabular-nums text-slate-400">≈ {inr(r.avg_amount)}/time</span>
-              </div>
-            )) : <p className="text-sm text-slate-500">None detected.</p>}
-          </Card>
-          <Card className="p-5 bg-[#141821] border-white/5" data-testid="duplicates-section">
-            <p className="text-sm font-medium flex items-center gap-1.5"><AlertTriangle className="h-4 w-4 text-amber-400" /> Potential Duplicates</p>
-            <p className="text-xs text-slate-500 mb-3">Same description &amp; amount within a week — possible double entries. Nothing is deleted automatically.</p>
-            {stats?.duplicates?.length ? stats.duplicates.map((d, i) => (
-              <div key={i} className="flex items-center justify-between text-sm py-1.5 gap-2 border-b border-white/5 last:border-0">
-                <span className="text-slate-300 truncate">{d.description} — {inr(d.amount)} <span className="text-slate-500">×{d.count}</span></span>
-                <div className="flex gap-1 shrink-0">
-                  <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-slate-400 hover:text-emerald-300"
-                    data-testid={`dup-notdup-${i}`} disabled={resolveDup.isPending}
-                    onClick={() => resolveDup.mutate({ ids: d.ids, action: "dismiss" })}>Not duplicate</Button>
-                  <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-slate-400 hover:text-blue-300"
-                    data-testid={`dup-recurring-${i}`} disabled={resolveDup.isPending}
-                    onClick={() => resolveDup.mutate({ ids: d.ids, action: "recurring" })}>Recurring</Button>
-                </div>
               </div>
             )) : <p className="text-sm text-slate-500">None detected.</p>}
           </Card>

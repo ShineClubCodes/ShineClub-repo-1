@@ -268,6 +268,13 @@ async def delete_expense(item_id: str, user=Depends(get_current_user)):
     return {"ok": True}
 
 
+@expenses_router.delete("")
+async def clear_all_expenses(user=Depends(get_current_user)):
+    r = await db.expenses.delete_many({})
+    await db.duplicate_dismissals.delete_many({})
+    return {"ok": True, "deleted": r.deleted_count}
+
+
 @expenses_router.get("/categories")
 async def get_categories(user=Depends(get_current_user)):
     return {"categories": CATEGORIES}
