@@ -19,6 +19,7 @@ from expenses import (
 )
 from db_layer import ensure_external_indexes
 from dashboard import dashboard_router
+from shopify_integration import shopify_router
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -61,6 +62,7 @@ for r in all_crud_routers():
 api_router.include_router(expenses_router)
 api_router.include_router(partners_router)
 api_router.include_router(dashboard_router)
+api_router.include_router(shopify_router)
 app.include_router(api_router)
 
 app.add_middleware(

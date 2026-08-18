@@ -12,44 +12,54 @@ import {
   ResponsiveContainer, AreaChart, Area, LineChart, Line, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip,
 } from "recharts";
-import { Loader2 } from "lucide-react";
+import { Loader2, Info } from "lucide-react";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const num = (n) => new Intl.NumberFormat("en-IN").format(n || 0);
 const pct = (n) => `${(n || 0).toFixed(1)}%`;
 const xx = (n) => `${(n || 0).toFixed(2)}x`;
 
+// null => "Not recorded" (distinct from a real 0)
+const NR = "Not recorded";
+const fmt = (v, f) => (v === null || v === undefined ? NR : f(v));
+
 const KPIS = [
-  { k: "revenue", l: "Revenue", f: inr, accent: true },
+  { k: "gross_revenue", l: "Gross Revenue", f: inr, accent: true },
+  { k: "refunds", l: "Refunds", f: inr },
+  { k: "net_revenue", l: "Net Revenue", f: inr, accent: true },
+  { k: "total_expenses", l: "Total Expenses", f: inr },
   { k: "net_profit", l: "Net Profit", f: inr, accent: true },
   { k: "orders", l: "Orders", f: num },
-  { k: "delivered", l: "Delivered", f: num },
+  { k: "fulfilled", l: "Fulfilled", f: num },
+  { k: "unfulfilled", l: "Unfulfilled", f: num },
   { k: "cancelled", l: "Cancelled", f: num },
+  { k: "refunded", l: "Refunded Orders", f: num },
   { k: "rto", l: "RTO Orders", f: num },
+  { k: "delivered", l: "Delivered", f: num },
+  { k: "aov", l: "Avg Order Value", f: inr },
   { k: "ad_spend", l: "Ad Spend", f: inr },
-  { k: "product_cost", l: "Product Cost", f: inr },
   { k: "shipping_cost", l: "Shipping Cost", f: inr },
+  { k: "product_cost", l: "COGS / Inventory", f: inr },
   { k: "other_expenses", l: "Other Expenses", f: inr },
-  { k: "profit_per_order", l: "Profit / Order", f: inr },
-  { k: "cpa", l: "CPA", f: inr },
   { k: "roas", l: "ROAS", f: xx },
-  { k: "rto_pct", l: "RTO %", f: pct },
+  { k: "cpa", l: "CPA", f: inr },
   { k: "cancellation_pct", l: "Cancellation %", f: pct },
 ];
 
 const CHARTS = [
-  { k: "revenue", l: "Revenue by day", type: "area", color: "#fbbf24", money: true },
+  { k: "revenue", l: "Gross revenue by day", type: "area", color: "#fbbf24", money: true },
+  { k: "net_revenue", l: "Net revenue by day", type: "area", color: "#34d399", money: true },
   { k: "orders", l: "Orders by day", type: "bar", color: "#60a5fa" },
-  { k: "ad_spend", l: "Ad spend by day", type: "line", color: "#f472b6", money: true },
-  { k: "profit", l: "Profit by day", type: "area", color: "#34d399", money: true },
-  { k: "cpa", l: "CPA by day", type: "line", color: "#a78bfa", money: true },
-  { k: "rto_rate", l: "RTO rate by day", type: "bar", color: "#fb7185" },
+  { k: "expenses", l: "Expenses by day", type: "line", color: "#f472b6", money: true },
+  { k: "ad_spend", l: "Ad spend by day", type: "line", color: "#a78bfa", money: true },
+  { k: "profit", l: "Profit by day", type: "area", color: "#22d3ee", money: true },
 ];
 
 const RANGES = [
   { id: "today", l: "Today" },
   { id: "yesterday", l: "Yesterday" },
   { id: "last_7", l: "Last 7 days" },
+  { id: "last_30", l: "Last 30 days" },
   { id: "this_month", l: "This month" },
   { id: "last_month", l: "Last month" },
   { id: "custom", l: "Custom" },
@@ -62,14 +72,15 @@ function rangeToDates(id, cs, ce) {
   if (id === "today") return [iso(t), iso(t)];
   if (id === "yesterday") { const y = new Date(t); y.setDate(t.getDate() - 1); return [iso(y), iso(y)]; }
   if (id === "last_7") { const s = new Date(t); s.setDate(t.getDate() - 6); return [iso(s), iso(t)]; }
+  if (id === "last_30") { const s = new Date(t); s.setDate(t.getDate() - 29); return [iso(s), iso(t)]; }
   if (id === "this_month") return [iso(new Date(now.getFullYear(), now.getMonth(), 1)), iso(t)];
   if (id === "last_month") return [iso(new Date(now.getFullYear(), now.getMonth() - 1, 1)), iso(new Date(now.getFullYear(), now.getMonth(), 0))];
   return [cs || iso(t), ce || iso(t)];
 }
 
-function statusTone(s) {
-  if (s === "delivered") return "bg-emerald-500/15 text-emerald-300 border-emerald-500/20";
-  if (s === "rto" || s === "cancelled") return "bg-red-500/15 text-red-300 border-red-500/20";
+function payTone(s) {
+  if (s === "paid") return "bg-emerald-500/15 text-emerald-300 border-emerald-500/20";
+  if (["refunded", "voided", "cancelled"].includes(s)) return "bg-red-500/15 text-red-300 border-red-500/20";
   return "bg-amber-500/15 text-amber-300 border-amber-500/20";
 }
 
@@ -81,8 +92,8 @@ function DayChart({ cfg, data }) {
   return (
     <Card className="p-4 bg-[#141821] border-white/5" data-testid={`chart-${cfg.k}`}>
       <p className="text-sm font-medium text-slate-200 mb-3">{cfg.l}</p>
-      <div className="h-52">
-        <ResponsiveContainer width="100%" height="100%">
+      <div className="h-52 min-w-[200px]">
+        <ResponsiveContainer width="100%" height="100%" minWidth={200} minHeight={200}>
           {cfg.type === "bar" ? (
             <BarChart data={data} margin={{ top: 5, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" />
@@ -120,7 +131,7 @@ function DayChart({ cfg, data }) {
   );
 }
 
-function DataTable({ title, cols, rows, testid }) {
+function DataTable({ title, cols, rows, testid, empty }) {
   return (
     <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid={testid}>
       <p className="text-sm font-medium text-slate-200 px-4 pt-4">{title}</p>
@@ -132,7 +143,9 @@ function DataTable({ title, cols, rows, testid }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((row, i) => (
+            {rows.length === 0 ? (
+              <TableRow><TableCell colSpan={cols.length} className="h-20 text-center text-slate-500">{empty || "No data"}</TableCell></TableRow>
+            ) : rows.map((row, i) => (
               <TableRow key={i} className="border-white/5">
                 {cols.map((c) => (
                   <TableCell key={c.k} className="whitespace-nowrap text-slate-200">
@@ -149,7 +162,7 @@ function DataTable({ title, cols, rows, testid }) {
 }
 
 export default function BusinessDashboard() {
-  const [range, setRange] = useState("last_7");
+  const [range, setRange] = useState("last_30");
   const [cs, setCs] = useState("");
   const [ce, setCe] = useState("");
   const [start, end] = useMemo(() => rangeToDates(range, cs, ce), [range, cs, ce]);
@@ -162,13 +175,15 @@ export default function BusinessDashboard() {
   const k = data?.kpis || {};
   const series = data?.series || [];
   const t = data?.tables || {};
+  const shopifyConnected = data?.shopify_connected;
+  const hasOrders = data?.has_orders;
 
   return (
     <div className="space-y-6" data-testid="business-dashboard">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-semibold tracking-tight">Business Dashboard</h2>
-          <p className="text-xs text-slate-500 mt-0.5">{start} → {end} · demo data</p>
+          <p className="text-xs text-slate-500 mt-0.5">{start} → {end} · live data</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {RANGES.map((r) => (
@@ -188,21 +203,32 @@ export default function BusinessDashboard() {
         </div>
       </div>
 
+      {!isLoading && !shopifyConnected && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3 text-sm text-amber-200" data-testid="shopify-notice">
+          <Info className="h-4 w-4 mt-0.5 shrink-0" />
+          <span>Shopify isn't connected yet — sales KPIs will show <b>Not recorded</b>. Expense metrics below are live from your Expense Tracker. Connect Shopify to populate revenue, orders and fulfillment.</span>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="grid place-items-center h-64 text-slate-400"><Loader2 className="h-6 w-6 animate-spin" /></div>
       ) : (
         <>
           {/* KPI grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" data-testid="kpi-grid">
-            {KPIS.map((kpi) => (
-              <Card key={kpi.k} data-testid={`kpi-${kpi.k}`}
-                className={`p-4 border-white/5 ${kpi.accent ? "bg-amber-400/[0.06]" : "bg-[#141821]"}`}>
-                <p className="text-[11px] uppercase tracking-wide text-slate-500">{kpi.l}</p>
-                <p className={`mt-1.5 text-lg font-semibold tabular-nums ${kpi.accent ? "text-amber-300" : "text-slate-100"}`}>
-                  {kpi.f(k[kpi.k])}
-                </p>
-              </Card>
-            ))}
+            {KPIS.map((kpi) => {
+              const v = k[kpi.k];
+              const isNR = v === null || v === undefined;
+              return (
+                <Card key={kpi.k} data-testid={`kpi-${kpi.k}`}
+                  className={`p-4 border-white/5 ${kpi.accent && !isNR ? "bg-amber-400/[0.06]" : "bg-[#141821]"}`}>
+                  <p className="text-[11px] uppercase tracking-wide text-slate-500">{kpi.l}</p>
+                  <p className={`mt-1.5 text-lg font-semibold tabular-nums ${isNR ? "text-slate-600 italic text-sm" : kpi.accent ? "text-amber-300" : "text-slate-100"}`}>
+                    {fmt(v, kpi.f)}
+                  </p>
+                </Card>
+              );
+            })}
           </div>
 
           {/* charts */}
@@ -212,32 +238,25 @@ export default function BusinessDashboard() {
 
           {/* tables */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            <DataTable title="Orders" testid="table-orders" rows={t.orders || []} cols={[
-              { k: "order_id", l: "Order" },
+            <DataTable title="Recent Orders" testid="table-orders" empty={hasOrders ? "No orders in range" : "Connect Shopify to see orders"} rows={t.orders || []} cols={[
+              { k: "order", l: "Order" },
               { k: "date", l: "Date" },
               { k: "customer", l: "Customer" },
-              { k: "product", l: "Product" },
               { k: "amount", l: "Amount", render: (v) => inr(v) },
-              { k: "payment", l: "Pay" },
-              { k: "status", l: "Status", render: (v) => <Badge variant="outline" className={statusTone(v)}>{v}</Badge> },
+              { k: "payment", l: "Payment", render: (v) => <Badge variant="outline" className={payTone(v)}>{v}</Badge> },
+              { k: "fulfillment", l: "Fulfillment" },
             ]} />
-            <DataTable title="Products" testid="table-products" rows={t.products || []} cols={[
+            <DataTable title="Product Performance" testid="table-products" empty={hasOrders ? "No product data" : "Connect Shopify to see products"} rows={t.products || []} cols={[
               { k: "name", l: "Product" },
               { k: "sku", l: "SKU" },
-              { k: "units_sold", l: "Units", render: (v) => num(v) },
+              { k: "units", l: "Units", render: (v) => num(v) },
               { k: "revenue", l: "Revenue", render: (v) => inr(v) },
-              { k: "cost", l: "Cost", render: (v) => inr(v) },
-              { k: "margin_pct", l: "Margin", render: (v) => `${v}%` },
             ]} />
-            <DataTable title="Campaign Performance" testid="table-campaigns" rows={t.campaigns || []} cols={[
-              { k: "campaign", l: "Campaign" },
-              { k: "spend", l: "Spend", render: (v) => inr(v) },
-              { k: "clicks", l: "Clicks", render: (v) => num(v) },
-              { k: "purchases", l: "Purchases", render: (v) => num(v) },
-              { k: "cpa", l: "CPA", render: (v) => inr(v) },
-              { k: "roas", l: "ROAS", render: (v) => xx(v) },
+            <DataTable title="Expense Breakdown" testid="table-expense-categories" empty="No expenses in range" rows={t.expense_categories || []} cols={[
+              { k: "category", l: "Category" },
+              { k: "amount", l: "Amount", render: (v) => inr(v) },
             ]} />
-            <DataTable title="Expenses" testid="table-expenses" rows={t.expenses || []} cols={[
+            <DataTable title="Recent Expenses" testid="table-expenses" empty="No expenses in range" rows={t.expenses || []} cols={[
               { k: "date", l: "Date" },
               { k: "category", l: "Category" },
               { k: "description", l: "Description" },

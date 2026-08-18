@@ -68,7 +68,22 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - MOCK-only, deterministic (md5(date) seed); response includes mock:true. Architecture seam: swap `_day_metrics`/table builders in dashboard.py for real Mongo aggregations later without changing endpoint or UI. No AI, no external APIs.
 - Tested: backend 7/7 + full frontend E2E, 100%.
 
-## Personas
+## Business Dashboard v2 (2026-08) — REAL data (Phase 2)
+- `dashboard.py` fully rewritten: mock removed, now aggregates REAL MongoDB data.
+  - Orders (source_system=shopify): gross_revenue, refunds, net_revenue, orders count, fulfilled/unfulfilled, cancelled, refunded, aov, tax_collected, shipping_charged.
+  - Expenses (Native AI Tracker): total_expenses + category buckets → ad_spend (Marketing & Advertising), shipping_cost (Shipping & Logistics), product_cost/COGS (Inventory / Raw Material), other_expenses.
+  - net_profit = net_revenue − total_expenses. roas/cpa derived only when ad expense recorded.
+  - Non-fabrication rule enforced: RTO, delivered, rto_pct always null → UI renders "Not recorded" (distinct from real 0). Sales KPIs null when no orders in range (has_orders gate); roas/cpa null when no ad spend (has_ad gate).
+  - Daily series (real; zeros genuine): revenue, net_revenue, orders, refunds, expenses, ad_spend, profit.
+  - Tables (real): orders (recent 50), product performance (from order_items), expense_categories, expenses.
+  - Response: mock:false, shopify_connected, has_orders, not_recorded[]. Works before Shopify connect (expenses-only).
+- Frontend `BusinessDashboard.jsx` rewritten: 20 KPI cards with fmt() showing "Not recorded" (italic muted) for null; Shopify-not-connected banner; ranges Today/Yesterday/Last 7/Last 30/This month/Last month/Custom; 6 charts; 4 real tables.
+- Tested: backend 12/12 pytest + full frontend E2E, 100% (iteration_7.json). Cosmetic contrast + recharts warnings fixed.
+
+## Shopify integration status (2026-08)
+- `shopify_integration.py`: client_credentials token exchange (NO shpat_), Fernet-encrypted client_secret + access_token (server-side only), /connect /status /disconnect /sync /orders. Sync pulls Orders + Line Items + Products; fulfillment_status and refund (return) data captured from order payload; RTO stays "Not Available" until Shiprocket. Idempotent via db_layer.upsert_external.
+- PENDING USER ACTION: live end-to-end sync test requires the user to enter their real Store Domain (.myshopify.com), Client ID and Client Secret in the Shopify UI page, then click Connect → Sync Now.
+
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 
 ## Backlog (later phases)

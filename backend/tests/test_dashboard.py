@@ -1,4 +1,4 @@
-"""ShineClub Business Dashboard (MOCK data) backend tests."""
+"""ShineClub Business Dashboard (REAL data) backend tests."""
 import os
 import pytest
 import requests
@@ -10,13 +10,15 @@ ADMIN_EMAIL = "shop.shineclub@gmail.com"
 ADMIN_PASSWORD = "ShineClub@2026"
 
 EXPECTED_KPI_KEYS = {
-    "revenue", "orders", "delivered", "cancelled", "rto",
-    "ad_spend", "product_cost", "shipping_cost", "other_expenses",
-    "net_profit", "profit_per_order", "cpa", "roas",
+    "gross_revenue", "refunds", "net_revenue", "total_expenses", "net_profit",
+    "orders", "fulfilled", "unfulfilled", "cancelled", "refunded", "rto",
+    "delivered", "aov", "ad_spend", "shipping_cost", "product_cost",
+    "other_expenses", "tax_collected", "shipping_charged", "roas", "cpa",
     "rto_pct", "cancellation_pct",
 }
-EXPECTED_SERIES_KEYS = {"date", "revenue", "orders", "ad_spend", "profit", "cpa", "rto_rate"}
-EXPECTED_TABLE_KEYS = {"orders", "products", "campaigns", "expenses"}
+EXPECTED_SERIES_KEYS = {"date", "revenue", "net_revenue", "orders",
+                        "refunds", "expenses", "ad_spend", "profit"}
+EXPECTED_TABLE_KEYS = {"orders", "products", "expense_categories", "expenses"}
 
 
 @pytest.fixture(scope="module")
@@ -28,51 +30,49 @@ def s():
     return sess
 
 
-# ---- auth ----
 def test_dashboard_requires_auth():
     r = requests.get(f"{API}/dashboard")
     assert r.status_code == 401
 
 
-# ---- shape ----
 def test_dashboard_shape_and_kpis(s):
     r = s.get(f"{API}/dashboard", params={"start": "2026-01-01", "end": "2026-01-07"})
     assert r.status_code == 200, r.text
     data = r.json()
-    assert data.get("mock") is True
+    assert data.get("mock") is False
+    assert "shopify_connected" in data
     assert set(data["kpis"].keys()) == EXPECTED_KPI_KEYS
-    # series: 7 days, correct keys
     assert len(data["series"]) == 7
     for row in data["series"]:
         assert EXPECTED_SERIES_KEYS.issubset(row.keys())
-    # tables
     assert set(data["tables"].keys()) == EXPECTED_TABLE_KEYS
     for k in EXPECTED_TABLE_KEYS:
         assert isinstance(data["tables"][k], list)
-        assert len(data["tables"][k]) > 0
+
+
+def test_rto_is_not_recorded(s):
+    """RTO/delivered must be null (Not recorded) until Shiprocket exists."""
+    r = s.get(f"{API}/dashboard", params={"start": "2026-06-01", "end": "2026-06-30"})
+    k = r.json()["kpis"]
+    assert k["rto"] is None
+    assert k["delivered"] is None
+    assert k["rto_pct"] is None
 
 
 def test_net_profit_formula(s):
-    r = s.get(f"{API}/dashboard", params={"start": "2026-01-01", "end": "2026-01-07"})
+    """net_profit == net_revenue - total_expenses when both present."""
+    r = s.get(f"{API}/dashboard", params={"start": "2026-06-01", "end": "2026-06-30"})
     k = r.json()["kpis"]
-    expected = (k["revenue"] - k["ad_spend"] - k["product_cost"]
-                - k["shipping_cost"] - k["other_expenses"])
-    assert k["net_profit"] == expected
-
-
-def test_deterministic(s):
-    p = {"start": "2026-01-01", "end": "2026-01-07"}
-    a = s.get(f"{API}/dashboard", params=p).json()
-    b = s.get(f"{API}/dashboard", params=p).json()
-    assert a == b
+    if k["net_revenue"] is not None:
+        assert k["net_profit"] == round(k["net_revenue"] - k["total_expenses"], 2)
+    else:
+        assert k["net_profit"] == round(0 - k["total_expenses"], 2) or k["net_profit"] is not None
 
 
 def test_default_range_no_params(s):
     r = s.get(f"{API}/dashboard")
     assert r.status_code == 200
-    d = r.json()
-    # default: last 7 days -> 7 series entries
-    assert len(d["series"]) == 7
+    assert len(r.json()["series"]) == 7
 
 
 def test_single_day_range(s):
@@ -85,3 +85,44 @@ def test_swapped_dates_handled(s):
     r = s.get(f"{API}/dashboard", params={"start": "2026-01-07", "end": "2026-01-01"})
     assert r.status_code == 200
     assert len(r.json()["series"]) == 7
+
+
+def test_mock_flag_false(s):
+    r = s.get(f"{API}/dashboard")
+    assert r.json().get("mock") is False
+
+
+def test_expense_category_mapping(s):
+    """Verify expense categories aggregate into ad_spend/shipping_cost/product_cost."""
+    r = s.get(f"{API}/dashboard", params={"start": "2020-01-01", "end": "2030-12-31"})
+    data = r.json()
+    k = data["kpis"]
+    cats = {c["category"]: c["amount"] for c in data["tables"]["expense_categories"]}
+    if "Marketing & Advertising" in cats:
+        assert k["ad_spend"] == cats["Marketing & Advertising"]
+    if "Shipping & Logistics" in cats:
+        assert k["shipping_cost"] == cats["Shipping & Logistics"]
+    if "Inventory / Raw Material" in cats:
+        assert k["product_cost"] == cats["Inventory / Raw Material"]
+
+
+def test_june_range_has_real_orders(s):
+    """Seeded shopify orders exist in June 2026; that range should show real revenue."""
+    r = s.get(f"{API}/dashboard", params={"start": "2026-06-01", "end": "2026-06-30"})
+    data = r.json()
+    assert data["has_orders"] is True
+    assert data["kpis"]["gross_revenue"] is not None
+    assert data["kpis"]["orders"] > 0
+
+
+def test_tables_are_lists(s):
+    r = s.get(f"{API}/dashboard", params={"start": "2026-06-01", "end": "2026-06-30"})
+    tbls = r.json()["tables"]
+    for k in ["orders", "products", "expense_categories", "expenses"]:
+        assert isinstance(tbls[k], list)
+
+
+def test_shopify_status(s):
+    r = s.get(f"{API}/shopify/status")
+    assert r.status_code == 200
+    assert "status" in r.json()

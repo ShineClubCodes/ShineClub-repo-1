@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/table";
 import ExpenseTracker from "@/pages/ExpenseTracker";
 import BusinessDashboard from "@/pages/BusinessDashboard";
+import ShopifyIntegration from "@/pages/ShopifyIntegration";
 import {
   Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3,
 } from "lucide-react";
@@ -185,6 +186,7 @@ export default function Dashboard() {
     active === "overview" ? "Overview"
     : active === "dashboard" ? "Business Dashboard"
     : active === "expenses" ? "Expenses"
+    : active === "shopify" ? "Shopify"
     : activeEntity?.label;
 
   return (
@@ -221,6 +223,17 @@ export default function Dashboard() {
               }`}
             >
               <Wallet className="h-4 w-4" /> Expenses
+            </button>
+            <button
+              data-testid="nav-shopify"
+              onClick={() => setActive("shopify")}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "shopify"
+                  ? "bg-amber-400/10 text-amber-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              <BarChart3 className="h-4 w-4" /> Shopify
             </button>
             <button
               data-testid="nav-overview"
@@ -287,6 +300,8 @@ export default function Dashboard() {
         <main className="flex-1 overflow-y-auto p-8">
           {active === "expenses" ? (
             <ExpenseTracker />
+          ) : active === "shopify" ? (
+            <ShopifyIntegration />
           ) : active === "dashboard" ? (
             <BusinessDashboard />
           ) : active === "overview" ? (

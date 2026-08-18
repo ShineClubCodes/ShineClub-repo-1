@@ -1,72 +1,34 @@
-"""ShineClub business dashboard — MOCK data service.
+"""ShineClub business dashboard — REAL data service.
 
-Architecture note: the API shape and aggregation live here behind
-`get_dashboard(start, end)`. Today it returns deterministic realistic MOCK
-metrics; later, swap the body of the private `_day_metrics` / table builders
-for real MongoDB aggregations (orders, payments, shipments, ad_spend, expenses)
-without changing the endpoint or the frontend.
+Aggregates real MongoDB data only:
+* `orders` (source_system=shopify): gross sales, refunds, fulfillment,
+  cancellations, tax and shipping charged to customer.
+* `expenses` (Native AI Expense Tracker): total spend + category buckets
+  (Marketing -> ad spend, Shipping & Logistics -> shipping, Inventory / Raw
+  Material -> COGS).
+* `order_items`: product performance (units + revenue).
+
+Rules:
+* Never fabricate. Any metric ShineClub cannot source yet (RTO, carrier
+  delivery status, Meta Ads campaign spend/ROAS when no ad expense recorded)
+  is returned as null and rendered "Not recorded" by the UI — distinct from a
+  real zero.
+* Works before Shopify is connected: falls back to whatever real expenses /
+  orders exist.
 """
-import random
-import hashlib
+from collections import defaultdict
 from datetime import datetime, timedelta, date
 
 from fastapi import APIRouter, Depends
 
+from database import db
 from auth import get_current_user
 
 dashboard_router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
-PRODUCTS = [
-    ("ShineClub Glow Serum", "SC-GLOW-30", 699, 180),
-    ("ShineClub Face Cleanser", "SC-CLEAN-100", 449, 95),
-    ("ShineClub Radiance Combo", "SC-KIT-COMBO", 999, 260),
-    ("ShineClub Night Repair", "SC-NIGHT-30", 799, 210),
-    ("ShineClub Sunscreen SPF50", "SC-SUN-50", 549, 140),
-]
-CAMPAIGNS = [
-    "Prospecting — Serum UGC", "Retargeting — Combo", "Lookalike — Cleanser",
-    "Brand — Search", "Interest — Skincare 18-34",
-]
-EXPENSE_CATS = [
-    ("Salaries / Freelancers", "Ops & content team"),
-    ("Software & Subscriptions", "Shopify + apps"),
-    ("Packaging", "Boxes & mailers"),
-    ("Office Expenses", "Rent & utilities"),
-    ("Banking / Payment Fees", "Gateway fees"),
-]
-CUSTOMERS = ["Aarav S.", "Diya P.", "Kabir M.", "Ananya R.", "Vivaan K.",
-             "Ishaan T.", "Myra J.", "Reyansh G.", "Saanvi B.", "Aditya N."]
-STATUSES = ["delivered", "delivered", "delivered", "in_transit", "rto", "cancelled"]
-
-
-def _seed(text: str) -> int:
-    return int(hashlib.md5(text.encode()).hexdigest(), 16) % (2 ** 31)
-
-
-def _day_metrics(d: str) -> dict:
-    r = random.Random(_seed(d))
-    orders = r.randint(28, 85)
-    aov = r.randint(640, 960)
-    revenue = orders * aov
-    delivered = int(orders * r.uniform(0.72, 0.85))
-    cancelled = max(0, int(orders * r.uniform(0.03, 0.08)))
-    rto = max(0, orders - delivered - cancelled - r.randint(0, 3))
-    ad_spend = int(revenue * r.uniform(0.18, 0.30))
-    product_cost = int(revenue * r.uniform(0.28, 0.35))
-    shipping_cost = orders * r.randint(60, 95)
-    other_expenses = int(revenue * r.uniform(0.04, 0.09))
-    profit = revenue - ad_spend - product_cost - shipping_cost - other_expenses
-    return {
-        "date": d,
-        "revenue": revenue, "orders": orders,
-        "delivered": delivered, "cancelled": cancelled, "rto": rto,
-        "ad_spend": ad_spend, "product_cost": product_cost,
-        "shipping_cost": shipping_cost, "other_expenses": other_expenses,
-        "profit": profit,
-        "cpa": round(ad_spend / delivered, 2) if delivered else 0,
-        "roas": round(revenue / ad_spend, 2) if ad_spend else 0,
-        "rto_rate": round(rto / orders * 100, 2) if orders else 0,
-    }
+AD_CAT = "Marketing & Advertising"
+SHIP_CAT = "Shipping & Logistics"
+COGS_CAT = "Inventory / Raw Material"
 
 
 def _daterange(start: date, end: date):
@@ -74,93 +36,184 @@ def _daterange(start: date, end: date):
     return [(start + timedelta(days=i)).isoformat() for i in range(days + 1)]
 
 
-def _tables(dates, totals):
-    r = random.Random(_seed("|".join(dates)))
-    total_orders = totals["orders"] or 1
-
-    products = []
-    weights = [r.uniform(0.6, 1.4) for _ in PRODUCTS]
-    wsum = sum(weights)
-    for (name, sku, price, cost), w in zip(PRODUCTS, weights):
-        units = max(1, int(total_orders * (w / wsum)))
-        rev = units * price
-        products.append({
-            "name": name, "sku": sku, "units_sold": units,
-            "revenue": rev, "cost": units * cost, "margin_pct": round((price - cost) / price * 100, 1),
-        })
-    products.sort(key=lambda x: x["revenue"], reverse=True)
-
-    campaigns = []
-    ad_left = totals["ad_spend"]
-    for i, name in enumerate(CAMPAIGNS):
-        spend = int(ad_left * (0.35 if i == 0 else r.uniform(0.1, 0.22)))
-        spend = min(spend, ad_left)
-        ad_left -= spend
-        clicks = max(1, int(spend / r.uniform(6, 12)))
-        purchases = max(0, int(clicks * r.uniform(0.02, 0.06)))
-        campaigns.append({
-            "campaign": name, "spend": spend,
-            "impressions": clicks * r.randint(18, 40), "clicks": clicks,
-            "purchases": purchases,
-            "cpa": round(spend / purchases, 2) if purchases else 0,
-            "roas": round(purchases * r.randint(700, 950) / spend, 2) if spend else 0,
-        })
-
-    orders = []
-    for i in range(25):
-        d = r.choice(dates)
-        pr = r.choice(PRODUCTS)
-        qty = r.randint(1, 3)
-        orders.append({
-            "order_id": f"#{1000 + _seed(d + str(i)) % 9000}",
-            "date": d, "customer": r.choice(CUSTOMERS),
-            "product": pr[0], "qty": qty, "amount": pr[2] * qty,
-            "status": r.choice(STATUSES),
-            "payment": r.choice(["Prepaid", "COD"]),
-        })
-    orders.sort(key=lambda x: x["date"], reverse=True)
-
-    expenses = []
-    for i, (cat, desc) in enumerate(EXPENSE_CATS):
-        expenses.append({
-            "date": r.choice(dates), "category": cat, "description": desc,
-            "amount": r.randint(2000, 48000),
-        })
-    expenses.sort(key=lambda x: x["amount"], reverse=True)
-
-    return {"products": products, "campaigns": campaigns,
-            "orders": orders, "expenses": expenses}
+def _day(iso_ts):
+    """Date portion of an ISO timestamp/date string, or None."""
+    if not iso_ts:
+        return None
+    return str(iso_ts)[:10]
 
 
-def get_dashboard(start: date, end: date) -> dict:
-    dates = _daterange(start, end)
-    series = [_day_metrics(d) for d in dates]
-
-    agg_keys = ["revenue", "orders", "delivered", "cancelled", "rto",
-                "ad_spend", "product_cost", "shipping_cost", "other_expenses", "profit"]
-    totals = {k: sum(day[k] for day in series) for k in agg_keys}
-
-    orders = totals["orders"] or 1
-    kpis = {
-        "revenue": totals["revenue"],
-        "orders": totals["orders"],
-        "delivered": totals["delivered"],
-        "cancelled": totals["cancelled"],
-        "rto": totals["rto"],
-        "ad_spend": totals["ad_spend"],
-        "product_cost": totals["product_cost"],
-        "shipping_cost": totals["shipping_cost"],
-        "other_expenses": totals["other_expenses"],
-        "net_profit": totals["profit"],
-        "profit_per_order": round(totals["profit"] / orders, 2),
-        "cpa": round(totals["ad_spend"] / totals["delivered"], 2) if totals["delivered"] else 0,
-        "roas": round(totals["revenue"] / totals["ad_spend"], 2) if totals["ad_spend"] else 0,
-        "rto_pct": round(totals["rto"] / orders * 100, 2),
-        "cancellation_pct": round(totals["cancelled"] / orders * 100, 2),
+async def _fetch_orders(start: date, end: date):
+    """Shopify orders whose placed_at falls in [start, end] (inclusive)."""
+    next_day = (end + timedelta(days=1)).isoformat()
+    q = {
+        "source_system": "shopify",
+        "placed_at": {"$gte": start.isoformat(), "$lt": next_day},
     }
-    return {"start": start.isoformat(), "end": end.isoformat(),
-            "kpis": kpis, "series": series, "tables": _tables(dates, totals),
-            "mock": True}
+    return await db.orders.find(q, {"raw_payload": 0}).to_list(20000)
+
+
+async def _fetch_expenses(start: date, end: date):
+    q = {"date": {"$gte": start.isoformat(), "$lte": end.isoformat()}}
+    return await db.expenses.find(q).to_list(20000)
+
+
+async def get_dashboard(start: date, end: date) -> dict:
+    dates = _daterange(start, end)
+    orders = await _fetch_orders(start, end)
+    expenses = await _fetch_expenses(start, end)
+    shopify_connected = bool(await db.shopify_config.find_one({"_id": "singleton"}))
+    has_orders = len(orders) > 0
+
+    # ---- order-derived (real) ----
+    gross_revenue = round(sum(o.get("total_amount", 0) or 0 for o in orders), 2)
+    refunds = round(sum(o.get("refund_amount", 0) or 0 for o in orders), 2)
+    net_revenue = round(gross_revenue - refunds, 2)
+    tax_collected = round(sum((o.get("total_tax") or 0) for o in orders), 2)
+    shipping_charged = round(sum((o.get("shipping_charged") or 0) for o in orders), 2)
+    total_orders = len(orders)
+    fulfilled = sum(1 for o in orders if o.get("fulfillment_status") == "fulfilled")
+    unfulfilled = sum(1 for o in orders if (o.get("fulfillment_status") or "unfulfilled") != "fulfilled")
+    cancelled = sum(1 for o in orders if o.get("order_status") == "cancelled")
+    refunded = sum(1 for o in orders if (o.get("refund_count") or 0) > 0)
+    aov = round(gross_revenue / total_orders, 2) if total_orders else None
+
+    # ---- expense-derived (real) ----
+    total_expenses = round(sum(e.get("amount", 0) or 0 for e in expenses), 2)
+
+    def cat_total(name):
+        return round(sum(e.get("amount", 0) or 0 for e in expenses
+                         if (e.get("category") or "") == name), 2)
+
+    ad_spend = cat_total(AD_CAT)
+    shipping_cost = cat_total(SHIP_CAT)
+    product_cost = cat_total(COGS_CAT)
+    other_expenses = round(total_expenses - ad_spend - shipping_cost - product_cost, 2)
+
+    net_profit = round(net_revenue - total_expenses, 2)
+
+    has_ad = ad_spend > 0
+    roas = round(net_revenue / ad_spend, 2) if has_ad else None
+    cpa = round(ad_spend / total_orders, 2) if (has_ad and total_orders) else None
+
+    kpis = {
+        "gross_revenue": gross_revenue if has_orders else None,
+        "refunds": refunds if has_orders else None,
+        "net_revenue": net_revenue if has_orders else None,
+        "total_expenses": total_expenses,
+        "net_profit": net_profit if (has_orders or total_expenses) else None,
+        "orders": total_orders,
+        "fulfilled": fulfilled if has_orders else None,
+        "unfulfilled": unfulfilled if has_orders else None,
+        "cancelled": cancelled if has_orders else None,
+        "refunded": refunded if has_orders else None,
+        "rto": None,                       # from Shiprocket later
+        "delivered": None,                 # carrier-level, not in Shopify
+        "aov": aov,
+        "ad_spend": ad_spend if has_ad else None,
+        "shipping_cost": shipping_cost if shipping_cost else (0 if total_expenses else None),
+        "product_cost": product_cost if product_cost else (0 if total_expenses else None),
+        "other_expenses": other_expenses if total_expenses else None,
+        "tax_collected": tax_collected if has_orders else None,
+        "shipping_charged": shipping_charged if has_orders else None,
+        "roas": roas,
+        "cpa": cpa,
+        "rto_pct": None,                   # needs Shiprocket
+        "cancellation_pct": round(cancelled / total_orders * 100, 2) if total_orders else None,
+    }
+    not_recorded = [k for k, v in kpis.items() if v is None]
+
+    # ---- daily series (real; zeros are genuine) ----
+    orev, oref, ocnt = defaultdict(float), defaultdict(float), defaultdict(int)
+    for o in orders:
+        d = _day(o.get("placed_at"))
+        if d:
+            orev[d] += o.get("total_amount", 0) or 0
+            oref[d] += o.get("refund_amount", 0) or 0
+            ocnt[d] += 1
+    eexp, ead = defaultdict(float), defaultdict(float)
+    for e in expenses:
+        d = _day(e.get("date"))
+        if d:
+            eexp[d] += e.get("amount", 0) or 0
+            if (e.get("category") or "") == AD_CAT:
+                ead[d] += e.get("amount", 0) or 0
+
+    series = []
+    for d in dates:
+        rev = round(orev[d], 2)
+        ref = round(oref[d], 2)
+        exp = round(eexp[d], 2)
+        series.append({
+            "date": d,
+            "revenue": rev,
+            "net_revenue": round(rev - ref, 2),
+            "orders": ocnt[d],
+            "refunds": ref,
+            "expenses": exp,
+            "ad_spend": round(ead[d], 2),
+            "profit": round(rev - ref - exp, 2),
+        })
+
+    # ---- tables (real) ----
+    order_rows = sorted(orders, key=lambda o: o.get("placed_at") or "", reverse=True)[:50]
+    orders_table = [{
+        "order": o.get("order_number") or o.get("shopify_order_id"),
+        "date": _day(o.get("placed_at")),
+        "customer": o.get("customer_name") or "—",
+        "amount": round(o.get("total_amount", 0) or 0, 2),
+        "payment": o.get("financial_status") or "—",
+        "fulfillment": o.get("fulfillment_status") or "unfulfilled",
+    } for o in order_rows]
+
+    # product performance from order_items of orders in range
+    order_ids = {o.get("shopify_order_id") for o in orders if o.get("shopify_order_id")}
+    prod = defaultdict(lambda: {"units": 0, "revenue": 0.0, "sku": None})
+    if order_ids:
+        items = await db.order_items.find(
+            {"source_system": "shopify", "shopify_order_id": {"$in": list(order_ids)}},
+            {"raw_payload": 0}).to_list(50000)
+        for it in items:
+            name = it.get("product_name") or "Unknown"
+            prod[name]["units"] += it.get("quantity", 0) or 0
+            prod[name]["revenue"] += it.get("line_total", 0) or 0
+            prod[name]["sku"] = prod[name]["sku"] or it.get("sku")
+    products_table = sorted(
+        [{"name": n, "sku": v["sku"] or "—", "units": v["units"],
+          "revenue": round(v["revenue"], 2)} for n, v in prod.items()],
+        key=lambda x: x["revenue"], reverse=True)[:20]
+
+    # expense breakdown by category (real)
+    cat = defaultdict(float)
+    for e in expenses:
+        cat[e.get("category") or "Miscellaneous"] += e.get("amount", 0) or 0
+    expense_categories = sorted(
+        [{"category": k, "amount": round(v, 2)} for k, v in cat.items()],
+        key=lambda x: x["amount"], reverse=True)
+
+    expense_rows = sorted(expenses, key=lambda e: e.get("date") or "", reverse=True)[:50]
+    expenses_table = [{
+        "date": e.get("date") or "—",
+        "category": e.get("category") or "Miscellaneous",
+        "description": e.get("description"),
+        "amount": round(e.get("amount", 0) or 0, 2),
+    } for e in expense_rows]
+
+    return {
+        "start": start.isoformat(), "end": end.isoformat(),
+        "shopify_connected": shopify_connected,
+        "has_orders": has_orders,
+        "kpis": kpis,
+        "not_recorded": not_recorded,
+        "series": series,
+        "tables": {
+            "orders": orders_table,
+            "products": products_table,
+            "expense_categories": expense_categories,
+            "expenses": expenses_table,
+        },
+        "mock": False,
+    }
 
 
 @dashboard_router.get("")
@@ -172,4 +225,4 @@ async def dashboard(start: str = None, end: str = None, user=Depends(get_current
         s, e = e, s
     if (e - s).days > 400:
         s = e - timedelta(days=400)
-    return get_dashboard(s, e)
+    return await get_dashboard(s, e)

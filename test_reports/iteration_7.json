@@ -1,0 +1,33 @@
+{
+  "summary": "Phase-2 REAL-data Business Dashboard verified end-to-end. Backend: 12/12 pytest passed (auth 401 gate, mock=false, full 23-key KPI shape, RTO/delivered/rto_pct always null, net_profit = net_revenue - total_expenses, expense category mapping ad_spend/shipping_cost/product_cost, default 7-day / single-day / swapped-date range handling, June-2026 range shows real orders, tables all lists, /api/shopify/status reachable). Frontend: login via httpOnly cookie, BusinessDashboard renders KPI grid with all 20 kpi-<key> cards, RTO shows 'Not recorded' (italic muted), shopify-notice appears (Shopify not connected), all 4 tables (orders/products/expense_categories/expenses) render, all 7 range buttons + custom date inputs refetch (June 2026 custom range shows real ₹5,879 gross / 6 orders confirming live aggregation), Shopify page nav-shopify loads shopify-panel with domain/clientid/secret/connect fields (real connect not attempted per instructions).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "ShopifyIntegration - Connection card", "issues": ["'Connection' label text is nearly invisible against the dark card background (very low contrast). Visible only on hover/inspect in the screenshot."]},
+      {"screen": "BusinessDashboard charts", "issues": ["Recharts ResponsiveContainer emits repeated 'width(-1) and height(-1)' warnings on every mount/re-render for each of the 6 charts. Non-blocking; charts render fine. Consider gating render until parent has layout or set minWidth/minHeight on the h-52 container."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_dashboard.py",
+    "/app/test_reports/pytest/dashboard_results.xml"
+  ],
+  "action_items": [
+    "Cosmetic: fix low-contrast 'Connection' label on ShopifyIntegration card.",
+    "Cosmetic: silence recharts width(-1)/height(-1) console warnings by ensuring chart container has a resolved size before first render."
+  ],
+  "critical_code_review_comments": [
+    "dashboard.py get_dashboard() correctly separates 'null (Not recorded)' from real 0: has_orders gates sales KPIs, has_ad gates roas/cpa, RTO/delivered/rto_pct hard-coded null. Meets non-fabrication rule.",
+    "Expense category strings ('Marketing & Advertising', 'Shipping & Logistics', 'Inventory / Raw Material') are hardcoded constants shared with the Expense Tracker; consider centralising in a shared module to avoid drift.",
+    "shipping_cost/product_cost fall back to 0 when total_expenses>0 but category unused, and to null otherwise — subtle but correct. Verified by tests.",
+    "GET /api/dashboard clamps range to 400 days and swaps reversed dates — good defensive behaviour."
+  ],
+  "updated_files": ["/app/backend/tests/test_dashboard.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (admin)",
+  "seed_data_creation": "None. Used pre-seeded shopify orders (June 2026) and expenses.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Dashboard is now REAL data (mock:false). Seeded shopify orders live in June 2026; last-30-days range legitimately shows sales KPIs as 'Not recorded' — this is required behaviour, not a bug. Use custom range 2026-06-01..2026-06-30 to see real numbers. Shopify is not connected; do not attempt live /shopify/connect. /api/shopify/status is safe to call."
+}

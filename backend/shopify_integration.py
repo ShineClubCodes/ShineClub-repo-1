@@ -1,0 +1,271 @@
+"""Shopify integration — current client-credentials auth (no shpat_ token).
+
+Auth: Dev Dashboard app -> client_credentials grant against the shop's
+`/admin/oauth/access_token` endpoint using client_id + client_secret. The
+client_secret and access_token are encrypted (Fernet, key from JWT_SECRET) and
+never returned to the frontend. All Shopify calls go through this service layer.
+"""
+import os
+import base64
+import hashlib
+import logging
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Body
+from cryptography.fernet import Fernet
+
+from database import db, now_iso
+from auth import get_current_user
+import db_layer
+
+logger = logging.getLogger(__name__)
+shopify_router = APIRouter(prefix="/shopify", tags=["shopify"])
+
+API_VERSION = "2025-01"
+CONFIG_ID = "singleton"  # single-store internal tool
+
+
+def _fernet():
+    raw = hashlib.sha256(os.environ["JWT_SECRET"].encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(raw))
+
+
+def _enc(v): return _fernet().encrypt(v.encode()).decode() if v else None
+def _dec(v): return _fernet().decrypt(v.encode()).decode() if v else None
+
+
+def _norm_domain(d: str) -> str:
+    d = (d or "").strip().replace("https://", "").replace("http://", "").strip("/")
+    return d
+
+
+async def _get_config():
+    return await db.shopify_config.find_one({"_id": CONFIG_ID})
+
+
+async def _exchange_token(shop: str, client_id: str, client_secret: str) -> str:
+    url = f"https://{shop}/admin/oauth/access_token"
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.post(url, json={
+            "client_id": client_id, "client_secret": client_secret,
+            "grant_type": "client_credentials",
+        })
+    if r.status_code != 200:
+        raise HTTPException(status_code=400,
+                            detail=f"Shopify token exchange failed ({r.status_code}): {r.text[:200]}")
+    return r.json().get("access_token")
+
+
+async def _api_get(shop: str, token: str, path: str, params: dict | None = None):
+    url = f"https://{shop}/admin/api/{API_VERSION}/{path}"
+    async with httpx.AsyncClient(timeout=60) as c:
+        for attempt in range(4):
+            r = await c.get(url, params=params, headers={"X-Shopify-Access-Token": token})
+            if r.status_code == 429:
+                import asyncio
+                await asyncio.sleep(int(r.headers.get("Retry-After", 2)))
+                continue
+            r.raise_for_status()
+            return r.json(), r.headers.get("Link", "")
+    raise HTTPException(status_code=429, detail="Shopify rate limit — try again")
+
+
+# --------------------------------------------------------------------------- #
+# connection
+# --------------------------------------------------------------------------- #
+@shopify_router.post("/connect")
+async def connect(payload: dict = Body(...), user=Depends(get_current_user)):
+    shop = _norm_domain(payload.get("shop_domain"))
+    client_id = (payload.get("client_id") or "").strip()
+    client_secret = (payload.get("client_secret") or "").strip()
+    if not (shop and client_id and client_secret):
+        raise HTTPException(status_code=400, detail="shop_domain, client_id and client_secret are required")
+    if not shop.endswith("myshopify.com"):
+        raise HTTPException(status_code=400, detail="Use the myshopify.com domain, e.g. your-store.myshopify.com")
+
+    token = await _exchange_token(shop, client_id, client_secret)
+    if not token:
+        raise HTTPException(status_code=400, detail="No access token returned by Shopify")
+    # verify with a harmless call
+    try:
+        shop_data, _ = await _api_get(shop, token, "shop.json")
+        store_name = shop_data.get("shop", {}).get("name", shop)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Connected but verification failed: {e}")
+
+    await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": {
+        "_id": CONFIG_ID, "shop_domain": shop, "client_id": client_id,
+        "client_secret_enc": _enc(client_secret), "access_token_enc": _enc(token),
+        "api_version": API_VERSION, "store_name": store_name,
+        "status": "connected", "connected_at": now_iso(), "updated_at": now_iso(),
+    }}, upsert=True)
+    return {"status": "connected", "store_name": store_name, "shop_domain": shop}
+
+
+@shopify_router.get("/status")
+async def status(user=Depends(get_current_user)):
+    cfg = await _get_config()
+    if not cfg:
+        return {"status": "not_connected"}
+    return {"status": cfg.get("status", "not_connected"),
+            "store_name": cfg.get("store_name"), "shop_domain": cfg.get("shop_domain"),
+            "last_synced_at": cfg.get("last_synced_at"),
+            "last_synced_at_ist": db_layer.to_ist(cfg.get("last_synced_at")) if cfg.get("last_synced_at") else None}
+
+
+@shopify_router.post("/disconnect")
+async def disconnect(user=Depends(get_current_user)):
+    await db.shopify_config.delete_one({"_id": CONFIG_ID})
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- #
+# sync
+# --------------------------------------------------------------------------- #
+def _next_page_info(link: str):
+    for part in link.split(","):
+        if 'rel="next"' in part:
+            seg = part[part.find("<") + 1:part.find(">")]
+            if "page_info=" in seg:
+                return seg.split("page_info=")[1].split("&")[0]
+    return None
+
+
+@shopify_router.post("/sync")
+async def sync(user=Depends(get_current_user)):
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Shopify not connected")
+    shop = cfg["shop_domain"]
+    token = _dec(cfg["access_token_enc"])
+    incremental = bool(cfg.get("last_synced_at"))
+    log_id = await db_layer.start_sync("shopify", "orders", "incremental" if incremental else "full")
+    processed = created = updated = failed = 0
+    errors = []
+
+    try:
+        # ---- orders ----
+        params = {"status": "any", "limit": 250}
+        if incremental:
+            params["updated_at_min"] = cfg["last_synced_at"]
+        page_info = None
+        pages = 0
+        while pages < 40:
+            pages += 1
+            p = {"limit": 250, "page_info": page_info} if page_info else params
+            data, link = await _api_get(shop, token, "orders.json", p)
+            for o in data.get("orders", []):
+                processed += 1
+                try:
+                    oid = str(o["id"])
+                    order_doc = {
+                        "shopify_order_id": oid, "order_number": o.get("name"),
+                        "placed_at": o.get("created_at"), "shopify_updated_at": o.get("updated_at"),
+                        "financial_status": o.get("financial_status"),
+                        "fulfillment_status": o.get("fulfillment_status") or "unfulfilled",
+                        "payment_status": o.get("financial_status"),  # kept separate from fulfillment
+                        "currency": o.get("currency"),
+                        "subtotal": float(o.get("subtotal_price") or 0),
+                        "total_discount": float(o.get("total_discounts") or 0),
+                        "total_amount": float(o.get("total_price") or 0),
+                        "total_tax": float(o["total_tax"]) if o.get("total_tax") is not None else None,
+                        "shipping_charged": (float(sum(float(s.get("price", 0)) for s in o.get("shipping_lines", [])))
+                                             if o.get("shipping_lines") else None),
+                        "order_status": "cancelled" if o.get("cancelled_at") else "open",
+                        "cancelled_at": o.get("cancelled_at"),
+                        "cancel_reason": o.get("cancel_reason"),
+                        "customer_name": ((o.get("customer") or {}).get("first_name", "") + " " +
+                                          (o.get("customer") or {}).get("last_name", "")).strip() or None,
+                        "customer_email": o.get("email"),
+                        "customer_phone": o.get("phone"),
+                        "source_name": o.get("source_name"),
+                        "refund_count": len(o.get("refunds", [])),
+                        "refund_amount": round(sum(
+                            float(t.get("amount", 0))
+                            for rf in o.get("refunds", []) for t in rf.get("transactions", [])), 2),
+                        # RTO is NOT from Shopify — authoritative source is Shiprocket (later)
+                        "rto_status": "Not Available", "return_status": "Not Available",
+                        "rto_date": None, "return_date": None, "rto_reason": None,
+                    }
+                    action, _ = await db_layer.upsert_external("orders", "shopify", oid, order_doc, raw_payload=o)
+                    created += action == "created"; updated += action == "updated"
+                    # line items
+                    for li in o.get("line_items", []):
+                        lid = str(li["id"])
+                        await db_layer.upsert_external("order_items", "shopify", lid, {
+                            "order_id": None, "shopify_order_id": oid,
+                            "product_id": str(li.get("product_id")) if li.get("product_id") else None,
+                            "variant_id": str(li.get("variant_id")) if li.get("variant_id") else None,
+                            "product_name": li.get("title"), "variant_title": li.get("variant_title"),
+                            "sku": li.get("sku"), "quantity": li.get("quantity", 0),
+                            "unit_price": float(li.get("price") or 0),
+                            "discount": float(sum(float(d.get("amount", 0)) for d in li.get("discount_allocations", []))),
+                            "line_total": float(li.get("price") or 0) * li.get("quantity", 0),
+                        }, raw_payload=li)
+                except Exception as e:
+                    failed += 1; errors.append(f"order {o.get('id')}: {e}")
+            page_info = _next_page_info(link)
+            if not page_info:
+                break
+
+        # ---- products ----
+        pdata, plink = await _api_get(shop, token, "products.json", {"limit": 250})
+        for pr in pdata.get("products", []):
+            for v in pr.get("variants", [{}]):
+                ext = str(v.get("id") or pr["id"])
+                await db_layer.upsert_external("products", "shopify", ext, {
+                    "shopify_product_id": str(pr["id"]),
+                    "shopify_variant_id": str(v.get("id")) if v.get("id") else None,
+                    "name": pr.get("title"), "variant_title": v.get("title"),
+                    "sku": v.get("sku"), "selling_price": float(v.get("price") or 0),
+                    "inventory_quantity": v.get("inventory_quantity"),
+                    "status": pr.get("status", "active"),
+                    # COGS not fetched here; only if Shopify InventoryItem exposes it (not assumed)
+                }, raw_payload={"product_id": pr["id"], "variant": v})
+
+        status_val = "success" if not failed else "partial"
+    except Exception as e:
+        status_val = "failed"; errors.append(str(e))
+        logger.error(f"Shopify sync failed: {e}")
+
+    await db_layer.finish_sync(log_id, status=status_val, processed=processed,
+                               created=created, updated=updated, failed=failed, errors=errors[:20])
+    await db.shopify_config.update_one({"_id": CONFIG_ID},
+                                       {"$set": {"last_synced_at": now_iso()}})
+    return {"status": status_val, "processed": processed, "created": created,
+            "updated": updated, "failed": failed, "errors": errors[:10]}
+
+
+# --------------------------------------------------------------------------- #
+# Shopify data page
+# --------------------------------------------------------------------------- #
+@shopify_router.get("/orders")
+async def shopify_orders(search: str = None, start: str = None, end: str = None,
+                         user=Depends(get_current_user)):
+    q = {"source_system": "shopify"}
+    if start or end:
+        rng = {}
+        if start: rng["$gte"] = start
+        if end: rng["$lte"] = end + "T23:59:59+00:00"
+        q["placed_at"] = rng
+    if search:
+        q["$or"] = [
+            {"order_number": {"$regex": search, "$options": "i"}},
+            {"shopify_order_id": {"$regex": search, "$options": "i"}},
+            {"customer_name": {"$regex": search, "$options": "i"}},
+        ]
+    docs = await db.orders.find(q, {"raw_payload": 0}).sort("placed_at", -1).to_list(500)
+    for d in docs:
+        d["id"] = str(d.pop("_id"))
+    total_sales = round(sum(d.get("total_amount", 0) for d in docs), 2)
+    refund_amt = round(sum(d.get("refund_amount", 0) or 0 for d in docs), 2)
+    return {
+        "summary": {
+            "total_orders": len(docs),
+            "paid_orders": sum(1 for d in docs if d.get("financial_status") == "paid"),
+            "cancelled_orders": sum(1 for d in docs if d.get("order_status") == "cancelled"),
+            "refunded_orders": sum(1 for d in docs if (d.get("refund_count") or 0) > 0),
+            "total_sales": total_sales, "refund_amount": refund_amt,
+        },
+        "orders": docs,
+    }
