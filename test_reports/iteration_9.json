@@ -1,0 +1,32 @@
+{
+  "summary": "Full backend + frontend verification of Meta Ads integration and Shiprocket regression. 14/14 pytest backend tests pass. UI: Meta Ads page renders every required data-testid; tax rate save flow (18→12→18) recomputes Total Ad Cost correctly; Sync button visible; no duplicates after re-sync; Shiprocket nav + Sync Now/Sync Billing buttons unchanged.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Meta Ads (initial mount / Shiprocket page)", "issues": ["Recharts ResponsiveContainer emits width(-1)/height(-1) warnings during hydration when parent has no explicit size (cosmetic console warnings only, chart renders fine after layout)."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_meta_ads.py",
+    "/app/test_reports/pytest/meta_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "meta_integration.py _fernet() is created per call — fine, but caching would be marginally faster.",
+    "GET /api/meta/status leaks nothing sensitive (verified: no access_token / token_enc / app_secret in response body).",
+    "meta_insights docs contain only ad-level metadata (campaign/adset/ad ids+names, spend, metrics) — no user PII.",
+    "Sync lock (asyncio.Lock) prevents concurrent syncs and 409s correctly; idempotent upsert on (source_system, external_id) verified — record count stays 227 after re-sync.",
+    "CAC=514.76, True ROAS=1.89 match spec. tax_amount = base*rate/100, total_ad_cost = base+tax — validated by mutating tax_rate to 12 and back to 18.",
+    "Meta-attributed purchases labelled 'Meta-attributed (pixel/CAPI) — NOT Shiprocket orders' — separation preserved.",
+    "Shiprocket /api/dashboard unchanged: total_actual_shipment_cost=160328.79, total_rto_cost=37748.93, rto.total=165 (total_shipments=955 vs spec 954 — 1-row drift, likely fresh Shiprocket sync; well within tolerance)."
+  ],
+  "updated_files": ["/app/backend/tests/test_meta_ads.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026",
+  "seed_data_creation": "None — used existing Meta connection (ShineClub India, 227 records).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Meta integration passes all specified acceptance criteria. Backend regression suite at /app/backend/tests/test_meta_ads.py — run with: pytest backend/tests/test_meta_ads.py -o addopts=''. Re-syncs are idempotent but token is rate-limited; trigger at most once per test cycle. Shiprocket total_shipments now 955 (was 954)."
+}

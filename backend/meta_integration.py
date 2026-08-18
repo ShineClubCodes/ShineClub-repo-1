@@ -1,0 +1,318 @@
+"""Meta (Facebook/Instagram) Ads — authoritative source for ad spend & performance.
+
+Read-only (ads_read). App ID/Secret from env; ad-account id + token encrypted at
+rest (Fernet from JWT_SECRET), server-side only, never returned to the browser.
+No Facebook/Instagram user PII is stored. Kept SEPARATE from Shiprocket revenue.
+"""
+import os
+import base64
+import hashlib
+import hmac
+import json
+import asyncio
+import logging
+from datetime import datetime, timezone, date, timedelta
+from collections import defaultdict
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Body
+from cryptography.fernet import Fernet
+
+from database import db, now_iso
+from auth import get_current_user
+
+logger = logging.getLogger(__name__)
+meta_router = APIRouter(prefix="/meta", tags=["meta"])
+
+VERSION = os.environ.get("META_API_VERSION", "v26.0")
+BASE = f"https://graph.facebook.com/{VERSION}"
+CONFIG_ID = "singleton"
+_sync_lock = asyncio.Lock()
+
+PURCHASE_TYPES = ("omni_purchase", "purchase", "offsite_conversion.fb_pixel_purchase", "web_in_store_purchase")
+
+
+def _fernet():
+    raw = hashlib.sha256(os.environ["JWT_SECRET"].encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(raw))
+
+
+def _enc(v): return _fernet().encrypt(v.encode()).decode() if v else None
+def _dec(v): return _fernet().decrypt(v.encode()).decode() if v else None
+
+
+async def _get_config():
+    return await db.meta_config.find_one({"_id": CONFIG_ID})
+
+
+def _num(v):
+    try:
+        return float(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _proof(token):
+    return hmac.new(os.environ["META_APP_SECRET"].encode(), token.encode(), hashlib.sha256).hexdigest()
+
+
+async def _graph(path, params, token):
+    p = {**params, "access_token": token, "appsecret_proof": _proof(token)}
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.get(BASE + path, params=p)
+    if r.status_code >= 400:
+        detail = (r.json().get("error", {}) or {}).get("message", r.text)
+        raise HTTPException(status_code=400, detail=f"Meta API: {detail}")
+    return r.json()
+
+
+async def _all_pages(path, params, token):
+    rows, payload = [], await _graph(path, params, token)
+    rows.extend(payload.get("data", []))
+    nxt = (payload.get("paging") or {}).get("next")
+    while nxt:
+        async with httpx.AsyncClient(timeout=60) as c:
+            r = await c.get(nxt)
+        if r.status_code >= 400:
+            break
+        payload = r.json()
+        rows.extend(payload.get("data", []))
+        nxt = (payload.get("paging") or {}).get("next")
+    return rows
+
+
+def _action_val(rows, want_value=False):
+    """Sum purchase actions (prefer omni_purchase; avoid double counting)."""
+    if not rows:
+        return 0.0
+    by_type = {a.get("action_type"): _num(a.get("value")) for a in rows}
+    for t in PURCHASE_TYPES:
+        if t in by_type:
+            return by_type[t]
+    return 0.0
+
+
+def _lpv(actions):
+    for a in (actions or []):
+        if a.get("action_type") == "landing_page_view":
+            return _num(a.get("value"))
+    return 0.0
+
+
+async def _set_progress(**f):
+    await db.meta_config.update_one({"_id": CONFIG_ID}, {"$set": {f"sync.{k}": v for k, v in f.items()}})
+
+
+# --------------------------------------------------------------------------- #
+@meta_router.post("/connect")
+async def connect(payload: dict = Body(...), user=Depends(get_current_user)):
+    acc = (payload.get("ad_account_id") or "").strip().replace("act_", "")
+    token = (payload.get("access_token") or "").strip()
+    if not (acc.isdigit() and token):
+        raise HTTPException(status_code=400, detail="Numeric Ad Account ID and access token are required")
+    data = await _graph(f"/act_{acc}", {"fields": "id,account_id,name,currency,timezone_name,account_status"}, token)
+    await db.meta_config.update_one({"_id": CONFIG_ID}, {"$set": {
+        "_id": CONFIG_ID, "ad_account_id": acc, "token_enc": _enc(token),
+        "account_name": data.get("name"), "currency": data.get("currency"),
+        "timezone": data.get("timezone_name"), "status": "connected",
+        "tax_rate": (await _get_config() or {}).get("tax_rate", 18.0),
+        "connected_at": now_iso(), "updated_at": now_iso(),
+    }}, upsert=True)
+    return {"status": "connected", "account_name": data.get("name"), "currency": data.get("currency")}
+
+
+@meta_router.get("/status")
+async def status(user=Depends(get_current_user)):
+    cfg = await _get_config()
+    if not cfg:
+        return {"status": "not_connected", "tax_rate": 18.0}
+    n = await db.meta_insights.count_documents({"source_system": "meta_ads"})
+    return {"status": cfg.get("status", "not_connected"), "account_name": cfg.get("account_name"),
+            "ad_account_id": cfg.get("ad_account_id"), "currency": cfg.get("currency"),
+            "tax_rate": cfg.get("tax_rate", 18.0), "last_synced_at": cfg.get("last_synced_at"),
+            "insight_count": n, "sync": cfg.get("sync") or {"running": False}}
+
+
+@meta_router.post("/disconnect")
+async def disconnect(user=Depends(get_current_user)):
+    await db.meta_config.delete_one({"_id": CONFIG_ID})
+    return {"ok": True}
+
+
+@meta_router.post("/settings")
+async def settings(payload: dict = Body(...), user=Depends(get_current_user)):
+    rate = payload.get("tax_rate")
+    if rate is None or not (0 <= float(rate) <= 100):
+        raise HTTPException(status_code=400, detail="tax_rate must be between 0 and 100")
+    await db.meta_config.update_one({"_id": CONFIG_ID}, {"$set": {"tax_rate": float(rate), "updated_at": now_iso()}})
+    return {"tax_rate": float(rate)}
+
+
+# --------------------------------------------------------------------------- #
+async def _run_sync():
+    cfg = await _get_config()
+    token = _dec(cfg["token_enc"])
+    acc = cfg["ad_account_id"]
+    processed = failed = 0
+    errors = []
+    await _set_progress(running=True, finished=False, phase="insights", message="Fetching Meta Ads insights…", status=None)
+    try:
+        fields = ("date_start,date_stop,account_id,campaign_id,campaign_name,adset_id,adset_name,"
+                  "ad_id,ad_name,spend,impressions,reach,frequency,inline_link_clicks,ctr,cpc,cpm,"
+                  "actions,action_values")
+        params = {"fields": fields, "level": "ad", "date_preset": "maximum",
+                  "time_increment": "1", "limit": 200}
+        rows = await _all_pages(f"/act_{acc}/insights", params, token)
+        for r in rows:
+            processed += 1
+            try:
+                d = r.get("date_start")
+                ad_id = r.get("ad_id") or ""
+                ext = f"{acc}|{ad_id}|{d}"
+                doc = {
+                    "source_system": "meta_ads", "external_id": ext, "ad_account_id": acc,
+                    "date": d, "date_stop": r.get("date_stop"),
+                    "campaign_id": r.get("campaign_id"), "campaign_name": r.get("campaign_name"),
+                    "adset_id": r.get("adset_id"), "adset_name": r.get("adset_name"),
+                    "ad_id": ad_id, "ad_name": r.get("ad_name"),
+                    "spend": _num(r.get("spend")), "impressions": int(_num(r.get("impressions"))),
+                    "reach": int(_num(r.get("reach"))), "frequency": _num(r.get("frequency")),
+                    "link_clicks": int(_num(r.get("inline_link_clicks"))),
+                    "ctr": _num(r.get("ctr")), "cpc": _num(r.get("cpc")), "cpm": _num(r.get("cpm")),
+                    "landing_page_views": int(_lpv(r.get("actions"))),
+                    "purchases": int(_action_val(r.get("actions"))),
+                    "purchase_value": _action_val(r.get("action_values"), True),
+                    "currency": cfg.get("currency"), "updated_at": now_iso(),
+                }
+                await db.meta_insights.update_one(
+                    {"source_system": "meta_ads", "external_id": ext},
+                    {"$set": doc, "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+            except Exception as e:
+                failed += 1
+                errors.append(f"row {r.get('ad_id')}: {e}")
+        status_val = "success" if not failed else "partial"
+    except Exception as e:
+        status_val = "failed"
+        errors.append(str(e))
+        logger.error(f"Meta sync failed: {e}")
+
+    set_fields = {"status": "connected", "updated_at": now_iso()}
+    if status_val in ("success", "partial"):
+        set_fields["last_synced_at"] = now_iso()
+    await db.meta_config.update_one({"_id": CONFIG_ID}, {"$set": set_fields})
+    total = await db.meta_insights.count_documents({"source_system": "meta_ads"})
+    if status_val == "failed":
+        msg = f"Meta sync FAILED — {errors[0] if errors else 'unknown error'}"
+    elif failed:
+        msg = f"Meta sync PARTIAL — {processed - failed} rows imported, {failed} failed. {total} total records."
+    else:
+        msg = f"Meta Ads sync complete — {processed} daily rows imported, {total} total records."
+    await _set_progress(running=False, finished=True, phase="done", message=msg, status=status_val)
+
+
+@meta_router.post("/sync")
+async def sync(user=Depends(get_current_user)):
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Meta Ads not connected")
+    if _sync_lock.locked():
+        raise HTTPException(status_code=409, detail="A Meta sync is already running")
+
+    async def _guarded():
+        async with _sync_lock:
+            await _run_sync()
+
+    asyncio.create_task(_guarded())
+    return {"started": True}
+
+
+@meta_router.get("/sync/progress")
+async def sync_progress(user=Depends(get_current_user)):
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Meta Ads not connected")
+    return cfg.get("sync") or {"running": False}
+
+
+# --------------------------------------------------------------------------- #
+def _spend_between(rows, s, e):
+    return round(sum(r["spend"] for r in rows if s <= (r.get("date") or "") <= e), 2)
+
+
+@meta_router.get("/dashboard")
+async def dashboard(start: str = None, end: str = None, user=Depends(get_current_user)):
+    cfg = await _get_config()
+    connected = bool(cfg)
+    tax_rate = (cfg or {}).get("tax_rate", 18.0)
+    today = date.today()
+    e = date.fromisoformat(end) if end else today
+    s = date.fromisoformat(start) if start else (e - timedelta(days=364))
+    rows = await db.meta_insights.find(
+        {"source_system": "meta_ads", "date": {"$gte": s.isoformat(), "$lte": e.isoformat()}},
+        {"_id": 0}).to_list(200000)
+
+    def agg(items):
+        spend = round(sum(x["spend"] for x in items), 2)
+        imp = sum(x["impressions"] for x in items)
+        clk = sum(x["link_clicks"] for x in items)
+        pv = round(sum(x["purchase_value"] for x in items), 2)
+        pur = sum(x["purchases"] for x in items)
+        return {"spend": spend, "impressions": imp, "clicks": clk,
+                "purchases": pur, "purchase_value": pv,
+                "cpm": round(spend / imp * 1000, 2) if imp else 0,
+                "cpc": round(spend / clk, 2) if clk else 0,
+                "ctr": round(clk / imp * 100, 2) if imp else 0,
+                "roas": round(pv / spend, 2) if spend else 0}
+
+    base_spend = round(sum(r["spend"] for r in rows), 2)
+    tax_amount = round(base_spend * tax_rate / 100, 2)
+    total_ad_cost = round(base_spend + tax_amount, 2)
+
+    iso = lambda d: d.isoformat()
+    wk = today - timedelta(days=(today.weekday()))
+    m0 = today.replace(day=1)
+    lm_end = m0 - timedelta(days=1)
+    lm_start = lm_end.replace(day=1)
+
+    def group(key, name):
+        g = defaultdict(list)
+        for r in rows:
+            g[(r.get(key), r.get(name))].append(r)
+        out = [{"id": k[0], "name": k[1] or "—", **agg(v)} for k, v in g.items()]
+        return sorted(out, key=lambda x: -x["spend"])[:100]
+
+    # Shiprocket order/revenue for CAC & True ROAS (kept SEPARATE + labelled)
+    sr_orders = await db.orders.count_documents(
+        {"source_system": "shiprocket", "order_date": {"$gte": s.isoformat(), "$lt": (e + timedelta(days=1)).isoformat()}})
+    sr_rev_rows = await db.orders.find(
+        {"source_system": "shiprocket", "order_date": {"$gte": s.isoformat(), "$lt": (e + timedelta(days=1)).isoformat()}},
+        {"net_revenue": 1}).to_list(200000)
+    sr_revenue = round(sum(o.get("net_revenue") or 0 for o in sr_rev_rows), 2)
+
+    daily = defaultdict(float)
+    for r in rows:
+        daily[r.get("date")] += r["spend"]
+    series = [{"date": d, "spend": round(v, 2)} for d, v in sorted(daily.items())]
+
+    return {
+        "connected": connected, "tax_rate": tax_rate,
+        "base_ad_spend": base_spend, "tax_amount": tax_amount, "total_ad_cost": total_ad_cost,
+        "today_spend": _spend_between(rows, iso(today), iso(today)),
+        "week_spend": _spend_between(rows, iso(wk), iso(today)),
+        "month_spend": _spend_between(rows, iso(m0), iso(today)),
+        "last_month_spend": _spend_between(rows, iso(lm_start), iso(lm_end)),
+        "totals": agg(rows),
+        "by_campaign": group("campaign_id", "campaign_name"),
+        "by_adset": group("adset_id", "adset_name"),
+        "by_ad": group("ad_id", "ad_name"),
+        "series": series,
+        "meta_attributed": {"purchases": sum(r["purchases"] for r in rows),
+                            "purchase_value": round(sum(r["purchase_value"] for r in rows), 2),
+                            "source": "Meta-attributed (pixel/CAPI) — NOT Shiprocket orders"},
+        "shiprocket_ref": {"orders": sr_orders, "net_revenue": sr_revenue,
+                           "source": "Shiprocket (authoritative orders/revenue)"},
+        "cac": round(total_ad_cost / sr_orders, 2) if sr_orders else None,
+        "true_roas": round(sr_revenue / total_ad_cost, 2) if total_ad_cost else None,
+        "note": "Base Ad Spend imported from Meta. Total Ad Cost = Base + %.0f%% tax (configurable). "
+                "CAC & True ROAS use Total Ad Cost against Shiprocket orders/revenue (separate source)." % tax_rate,
+    }

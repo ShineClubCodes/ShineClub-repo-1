@@ -19,6 +19,7 @@ from expenses import (
 from db_layer import ensure_external_indexes
 from dashboard import dashboard_router
 from shiprocket_integration import shiprocket_router, webhook_router
+from meta_integration import meta_router
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -62,6 +63,7 @@ api_router.include_router(expenses_router)
 api_router.include_router(partners_router)
 api_router.include_router(dashboard_router)
 api_router.include_router(shiprocket_router)
+api_router.include_router(meta_router)
 api_router.include_router(webhook_router)
 app.include_router(api_router)
 
@@ -89,6 +91,7 @@ async def startup():
     await db.orders.create_index("external_id")
     await db.orders.create_index("normalized_status")
     await db.shipment_events.create_index("event_key", unique=True)
+    await db.meta_insights.create_index([("source_system", 1), ("external_id", 1)], unique=True)
     await db.daily_summaries.create_index("date", unique=True)
     await ensure_expense_indexes()
     await ensure_external_indexes()
