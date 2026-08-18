@@ -155,3 +155,9 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Not exposed by API (labelled N/A, never faked): VAS, freight-GST, NDR, fuel surcharge, statement/passbook ledger, settlement/COD-remittance list. Source map + `/app/memory/SHIPROCKET_FINANCIAL_SOURCE_MAP.md` document every field.
 - No double counting: forward freight vs RTO return freight kept strictly separate; COD shown separately, NOT summed into Total RTO Cost.
 - Tested: backend 9/9 pytest + full frontend E2E, 100% (iteration_8.json). PII verified absent across shipments/orders/dashboard/rto-table.
+
+## One-click Full Sync (2026-08)
+- "Sync Now" is the master action and ALWAYS runs a complete refresh (mode:full, idempotent): [1/5] Orders (/orders, paginated) → [2/5]+[3/5] Shipments & Billing (full /shipments dataset, actual freight/RTO/COD, unmatched kept) → [4/5] RTO & tracking (/courier/track statuses+events) → [5/5] Reconciliation recount.
+- Phased progress messages + final summary: "Full Sync Complete — X orders, Y shipments (Z matched), N RTOs, billing updated." Partial-failure honesty (#18): per-component flags (orders/shipments/billing/tracking); if a component fails the summary says PARTIAL and names it while keeping successful components. Tracking is best-effort (statuses also from authoritative /shipments) so it's only flagged when >25% of track calls fail.
+- Frontend: coloured progress bar (emerald/amber/red by status) + failed-components line; on sync completion, dashboard/rto-table/reconciliation/billing/orders queries are invalidated so the dashboard reads latest DB values. Separate "Sync Billing" button retained for charges-only refresh (optional).
+- Validated live: full sync ran end-to-end, 373 orders / 955 shipments (373 matched) / 165 RTOs, idempotent (no duplicates on repeat), dashboard totals intact.

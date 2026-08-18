@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api, { formatApiErrorDetail } from "@/lib/api";
 import { Card } from "@/components/ui/card";
@@ -61,6 +61,19 @@ export default function ShiprocketIntegration() {
   const connected = status?.status === "connected";
   const syncing = status?.sync?.running;
 
+  // when a sync finishes, refresh all dashboard-derived data so it reads latest DB values
+  const wasSyncing = useRef(false);
+  useEffect(() => {
+    if (wasSyncing.current && !syncing) {
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      qc.invalidateQueries({ queryKey: ["rto-table"] });
+      qc.invalidateQueries({ queryKey: ["sr-recon"] });
+      qc.invalidateQueries({ queryKey: ["sr-billing"] });
+      qc.invalidateQueries({ queryKey: ["sr-orders"] });
+    }
+    wasSyncing.current = syncing;
+  }, [syncing, qc]);
+
   const { data } = useQuery({
     queryKey: ["sr-orders", start, end, search, statusFilter],
     enabled: connected,
@@ -107,7 +120,8 @@ export default function ShiprocketIntegration() {
                 <Button variant="outline" onClick={() => disconnect.mutate()} className="border-white/10" data-testid="sr-disconnect"><Unlink className="h-4 w-4 mr-2" /> Disconnect</Button>
               </div>
             </div>
-            {(syncing || prog.finished) && (<div data-testid="sr-progress"><div className="flex justify-between text-xs text-slate-400 mb-1"><span>{prog.message}</span>{prog.total ? <span>{prog.done} / {prog.total}</span> : null}</div><div className="h-2 rounded bg-white/5 overflow-hidden"><div className="h-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} /></div></div>)}
+            {(syncing || prog.finished) && (<div data-testid="sr-progress"><div className="flex justify-between text-xs mb-1"><span className={prog.status === "failed" ? "text-red-400" : prog.status === "partial" ? "text-amber-400" : "text-slate-400"} data-testid="sr-progress-message">{prog.message}</span>{prog.total ? <span className="text-slate-400">{prog.done} / {prog.total}</span> : null}</div><div className="h-2 rounded bg-white/5 overflow-hidden"><div className={`h-full transition-all ${prog.status === "failed" ? "bg-red-500" : prog.status === "partial" ? "bg-amber-500" : "bg-emerald-500"}`} style={{ width: `${prog.finished ? 100 : pct}%` }} /></div>{prog.finished && (prog.failed_components || []).length > 0 && <p className="text-[11px] text-red-400 mt-1">Failed components: {prog.failed_components.join(", ")}. Other components remain updated.</p>}</div>)}
+            <p className="text-[11px] text-slate-500 -mt-2">One click runs the complete refresh: Orders → Shipments → Billing → RTO → Reconciliation → Dashboard. Idempotent (no duplicates). "Sync Billing" is optional for a charges-only refresh.</p>
             <div className="text-xs text-slate-500 border-t border-white/5 pt-3">
               <p>Webhook URL (Shiprocket → Settings → API → Webhooks):</p>
               <div className="flex items-center gap-2 mt-1"><code className="bg-black/30 rounded px-2 py-1 text-slate-300 truncate max-w-md">{status.webhook_url}</code><Button size="sm" variant="ghost" onClick={() => { navigator.clipboard.writeText(status.webhook_url); toast.success("Copied"); }}><Copy className="h-3.5 w-3.5" /></Button></div>

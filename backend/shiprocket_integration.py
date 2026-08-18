@@ -579,7 +579,10 @@ async def _run_sync(incremental: bool):
     created = updated = processed = failed = 0
     errors = []
     await _set_progress(running=True, done=0, total=0, phase="orders",
-                        message="Fetching orders…", finished=False)
+                        message="[1/5] Orders — fetching from Shiprocket…", finished=False)
+    ch_stats = {}
+    rto_count = 0
+    orders_ok = shipments_ok = billing_ok = tracking_ok = True
     try:
         params_base = {"per_page": 100, "sort": "ASC", "sort_by": "id"}
         if incremental and cfg.get("last_synced_at"):
@@ -608,33 +611,48 @@ async def _run_sync(incremental: bool):
                     all_ids.append((ext, doc.get("shipment_id"), doc.get("external_order_id")))
                 except Exception as e:
                     failed += 1; errors.append(f"order {o.get('id')}: {e}")
-            await _set_progress(done=processed, message=f"Imported {processed} orders…")
+            await _set_progress(done=processed, message=f"[1/5] Orders — imported {processed}…")
             if (total_pages and page >= total_pages) or not rows or len(rows) < params_base["per_page"]:
                 break
             page += 1
 
-        # ---- actual billing charges from /shipments (real freight/RTO/COD) ----
+        # ---- [2/5] Shipments + [3/5] Billing (full /shipments dataset, actual charges) ----
         try:
+            await _set_progress(phase="shipments", message="[2/5] Shipments & [3/5] Billing — fetching all shipments + actual freight/RTO/COD…")
             ch_stats = await _sync_charges(cfg)
             logger.info(f"Shiprocket charges sync: {ch_stats}")
         except Exception as e:
-            errors.append(f"charges: {e}")
+            shipments_ok = billing_ok = False
+            errors.append(f"shipments/billing: {e}")
             logger.error(f"Shiprocket charges sync failed: {e}")
 
-        # ---- background tracking enrichment ----
-        await _set_progress(phase="enrich", message="Enriching fulfilment/RTO tracking…")
-        enriched = 0
+        # ---- [4/5] RTO + tracking enrichment (statuses, dates, events) ----
+        await _set_progress(phase="rto", message="[4/5] RTO & tracking — updating shipment statuses…")
+        enriched = track_fail = 0
         for ext, shipment_id, channel_id in all_ids:
             try:
                 await _enrich_tracking(cfg, ext, shipment_id, channel_id)
             except Exception as e:
+                track_fail += 1
                 errors.append(f"track {ext}: {e}")
             enriched += 1
             if enriched % 10 == 0:
-                await _set_progress(message=f"Enriched tracking {enriched}/{len(all_ids)}…")
-        status_val = "success" if not failed else "partial"
+                await _set_progress(message=f"[4/5] RTO & tracking — {enriched}/{len(all_ids)}…")
+        # tracking is best-effort (statuses also come from the authoritative /shipments);
+        # only flag it as a failed component if a large share of calls failed.
+        if all_ids and track_fail > max(10, 0.25 * len(all_ids)):
+            tracking_ok = False
+        else:
+            errors = [e for e in errors if not e.startswith("track ")]
+
+        # ---- [5/5] Reconciliation summary (recompute counts from DB) ----
+        await _set_progress(phase="reconciliation", message="[5/5] Reconciliation — recomputing totals…")
+        rto_count = await db.shipments.count_documents({"source_system": "shiprocket", "is_rto": True})
+        orders_ok = failed == 0
+        status_val = "success" if not errors else "partial"
     except Exception as e:
         status_val = "failed"; errors.append(str(e))
+        orders_ok = False
         logger.error(f"Shiprocket sync failed: {e}")
 
     await db_layer.finish_sync(log_id, status=status_val, processed=processed,
@@ -643,9 +661,25 @@ async def _run_sync(incremental: bool):
     if status_val in ("success", "partial"):
         set_fields["last_synced_at"] = now_iso()
     await db.shiprocket_config.update_one({"_id": CONFIG_ID}, {"$set": set_fields})
+
+    ship_n = ch_stats.get("shipments_processed", 0)
+    matched_n = ch_stats.get("shipments_matched", 0)
+    total_orders_db = await db.orders.count_documents({"source_system": "shiprocket"})
+    # per-component status flags for the UI
+    components = {"orders": orders_ok, "shipments": shipments_ok, "billing": billing_ok, "tracking": tracking_ok}
+    failed_components = [k for k, ok in components.items() if not ok]
+    if status_val == "failed":
+        summary = f"Sync FAILED — {errors[0] if errors else 'unknown error'}"
+    elif failed_components:
+        summary = (f"Full Sync PARTIAL — {total_orders_db} orders, {ship_n} shipments "
+                   f"({matched_n} matched), {rto_count} RTOs. Failed: {', '.join(failed_components)}. "
+                   f"Successful components remain updated.")
+    else:
+        summary = (f"Full Sync Complete — {total_orders_db} orders, {ship_n} shipments "
+                   f"({matched_n} matched), {rto_count} RTOs, billing updated.")
     await _set_progress(running=False, finished=True, phase="done",
-                        message=f"Sync {status_val} — {created} new, {updated} updated"
-                                + (f", {failed} failed" if failed else ""))
+                        message=summary, components=components,
+                        failed_components=failed_components, status=status_val)
 
 
 async def _enrich_tracking(cfg, ext_order_id, shipment_id, channel_order_id):
@@ -686,19 +720,20 @@ async def _enrich_tracking(cfg, ext_order_id, shipment_id, channel_order_id):
 
 @shiprocket_router.post("/sync")
 async def sync(user=Depends(get_current_user)):
+    """Master one-click FULL sync: Orders → Shipments → Billing → RTO → Reconciliation.
+    Always runs a complete refresh (idempotent — no duplicates on repeat clicks)."""
     cfg = await _get_config()
     if not cfg:
         raise HTTPException(status_code=400, detail="Shiprocket not connected")
     if _sync_lock.locked():
         raise HTTPException(status_code=409, detail="A sync is already running")
-    incremental = bool(cfg.get("last_synced_at"))
 
     async def _guarded():
         async with _sync_lock:
-            await _run_sync(incremental)
+            await _run_sync(incremental=False)
 
     asyncio.create_task(_guarded())
-    return {"started": True, "mode": "incremental" if incremental else "full"}
+    return {"started": True, "mode": "full"}
 
 
 @shiprocket_router.get("/sync/progress")
