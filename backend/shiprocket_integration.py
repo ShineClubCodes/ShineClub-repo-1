@@ -150,6 +150,10 @@ def _map_order(o: dict) -> dict:
     items = o.get("products") or o.get("order_items") or []
     quantity = sum(int(_num(i.get("units") or i.get("quantity") or 0)) for i in items)
     subtotal = _num(o.get("sub_total") if o.get("sub_total") is not None else o.get("subtotal"))
+    payment = _num(o.get("total") if o.get("total") not in (None, "", 0, "0") else
+                   (o.get("net_total") if o.get("net_total") is not None else o.get("grand_total")))
+    if not payment:
+        payment = subtotal
     discount = o.get("total_discount")
     if discount is None or str(discount) == "":
         discount = sum(_num(i.get("total_discount") or i.get("discount") or 0) for i in items)
@@ -167,6 +171,7 @@ def _map_order(o: dict) -> dict:
         "shipment_id": str(sh.get("id") or sh.get("shipment_id") or "") or None,
         "order_date": _date(o.get("order_date")),
         "subtotal": round(subtotal, 2),
+        "payment": round(payment, 2),
         "quantity": quantity,
         "discount": round(discount, 2),
         "net_revenue": round(subtotal - discount, 2),

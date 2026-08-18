@@ -142,7 +142,7 @@ export default function ShiprocketIntegration() {
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader><TableRow className="border-white/5 hover:bg-transparent">
-                  {["Order ID", "Date", "Qty", "Subtotal", "Discount", "Net Revenue", "Status", "Courier", "AWB", "Delivered", "RTO"].map((h) => <TableHead key={h} className="text-slate-400 whitespace-nowrap">{h}</TableHead>)}
+                  {["Order ID", "Date", "Qty", "Payment", "Discount", "Net Revenue", "Status", "Courier", "AWB", "Delivered", "RTO"].map((h) => <TableHead key={h} className="text-slate-400 whitespace-nowrap">{h}</TableHead>)}
                 </TableRow></TableHeader>
                 <TableBody>
                   {orders.length === 0 ? (
@@ -152,7 +152,7 @@ export default function ShiprocketIntegration() {
                       <TableCell className="text-slate-200">{o.external_order_id}</TableCell>
                       <TableCell className="text-slate-400 whitespace-nowrap">{o.order_date}</TableCell>
                       <TableCell className="tabular-nums">{o.quantity}</TableCell>
-                      <TableCell className="tabular-nums">{inr(o.subtotal)}</TableCell>
+                      <TableCell className="tabular-nums">{inr(o.payment)}</TableCell>
                       <TableCell className="tabular-nums text-slate-400">{inr(o.discount)}</TableCell>
                       <TableCell className="tabular-nums text-slate-100">{inr(o.net_revenue)}</TableCell>
                       <TableCell><Badge variant="outline" className={tone(o.normalized_status)}>{o.normalized_status}</Badge></TableCell>
