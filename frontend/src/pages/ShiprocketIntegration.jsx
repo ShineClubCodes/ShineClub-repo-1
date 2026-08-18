@@ -150,7 +150,7 @@ export default function ShiprocketIntegration() {
                   ) : orders.map((o) => (
                     <TableRow key={o.id} className="border-white/5">
                       <TableCell className="text-slate-200">{o.external_order_id}</TableCell>
-                      <TableCell className="text-slate-400 whitespace-nowrap">{o.order_date}</TableCell>
+                      <TableCell className="text-slate-400 whitespace-nowrap">{(o.order_date || "").slice(0, 10)}</TableCell>
                       <TableCell className="tabular-nums">{o.quantity}</TableCell>
                       <TableCell className="tabular-nums">{inr(o.payment)}</TableCell>
                       <TableCell className="tabular-nums text-slate-400">{inr(o.discount)}</TableCell>

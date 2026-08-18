@@ -88,7 +88,9 @@ export default function BusinessDashboard() {
   const [range, setRange] = useState("last_30");
   const [cs, setCs] = useState(""); const [ce, setCe] = useState("");
   const [start, end] = useMemo(() => toDates(range, cs, ce), [range, cs, ce]);
+  const [grp, setGrp] = useState("day");
   const { data, isLoading } = useQuery({ queryKey: ["dashboard", start, end], queryFn: async () => (await api.get("/dashboard", { params: { start, end } })).data });
+  const { data: costs } = useQuery({ queryKey: ["costs", grp, start, end], queryFn: async () => (await api.get("/dashboard/costs", { params: { group: grp, start, end } })).data });
 
   const k = data?.kpis || {}; const ful = data?.fulfilment || {}; const rto = data?.rto || {};
   const series = data?.series || []; const t = data?.tables || {};
@@ -134,6 +136,39 @@ export default function BusinessDashboard() {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" data-testid="rto-grid">
               {[["Total RTO", num(rto.total)], ["RTO Initiated", num(rto.initiated)], ["RTO In Transit", num(rto.in_transit)], ["RTO Received", num(rto.received)], ["RTO Rate", `${(rto.rate || 0).toFixed(1)}%`]].map(([l, v]) => <StatCard key={l} l={l} v={data?.has_orders ? v : "Not recorded"} accent={l === "RTO Rate"} testid={`rto-${l}`} />)}
             </div>
+          </div>
+
+          <div>
+            <p className="text-sm font-medium text-slate-400 mb-2">Money</p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3" data-testid="money-grid">
+              <StatCard l="Money Received" v={fmt(k.money_received, inr)} accent testid="kpi-money_received" />
+              <StatCard l="Money To Be Received" v={fmt(k.money_to_be_received, inr)} accent testid="kpi-money_to_be_received" />
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-sm font-medium text-slate-400">Shipping Costs</p>
+              <div className="flex gap-1">
+                {[["day", "Day"], ["week", "Week"], ["month", "Month"]].map(([id, l]) => (
+                  <Button key={id} size="sm" variant={grp === id ? "default" : "outline"} onClick={() => setGrp(id)} className={grp === id ? "bg-amber-400 text-black" : "border-white/10 text-slate-300"} data-testid={`grp-${id}`}>{l}</Button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-3" data-testid="shipping-grid">
+              <StatCard l="Forward Shipping" v={fmt(k.forward_shipping, inr)} testid="kpi-forward_shipping" />
+              <StatCard l="RTO Charges" v={fmt(k.rto_charge, inr)} testid="kpi-rto_charge" />
+              <StatCard l="Total Shipping" v={fmt(k.total_shipping, inr)} accent testid="kpi-total_shipping" />
+            </div>
+            <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="costs-table">
+              <div className="overflow-x-auto"><Table>
+                <TableHeader><TableRow className="border-white/5 hover:bg-transparent">{["Period", "Orders", "Money Received", "To Be Received", "Forward Ship", "RTO Charge", "Total Shipping"].map((h) => <TableHead key={h} className="text-slate-400 whitespace-nowrap">{h}</TableHead>)}</TableRow></TableHeader>
+                <TableBody>
+                  {(costs?.series || []).length === 0 ? <TableRow><TableCell colSpan={7} className="h-20 text-center text-slate-500">No data in range</TableCell></TableRow>
+                    : costs.series.map((r, i) => <TableRow key={i} className="border-white/5"><TableCell className="text-slate-200">{r.period}</TableCell><TableCell className="tabular-nums">{num(r.orders)}</TableCell><TableCell className="tabular-nums text-emerald-300">{inr(r.money_received)}</TableCell><TableCell className="tabular-nums text-amber-300">{inr(r.money_to_be_received)}</TableCell><TableCell className="tabular-nums">{inr(r.forward_shipping)}</TableCell><TableCell className="tabular-nums text-red-300">{inr(r.rto_charge)}</TableCell><TableCell className="tabular-nums text-slate-100">{inr(r.total_shipping)}</TableCell></TableRow>)}
+                </TableBody>
+              </Table></div>
+            </Card>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">{CHARTS.map((c) => <Chart key={c.k} cfg={c} data={series} />)}</div>

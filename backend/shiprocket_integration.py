@@ -143,27 +143,50 @@ def _num(v):
         return 0.0
 
 
+_DATE_FMTS = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%d %b %Y, %I:%M %p",
+              "%d %b %Y", "%Y-%m-%d", "%d-%m-%Y %H:%M", "%d-%m-%Y"]
+
+
 def _date(v):
+    """Parse Shiprocket's varied date formats -> ISO string (or None)."""
     if not v or str(v).startswith("0000"):
         return None
-    return str(v)
+    s = str(v).strip()
+    for fmt in _DATE_FMTS:
+        try:
+            return datetime.strptime(s, fmt).isoformat()
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).isoformat()
+    except ValueError:
+        return s[:10] if (len(s) >= 10 and s[4:5] == "-") else None
 
 
 def _map_order(o: dict) -> dict:
     items = o.get("products") or o.get("order_items") or []
     quantity = sum(int(_num(i.get("units") or i.get("quantity") or 0)) for i in items)
-    subtotal = _num(o.get("sub_total") if o.get("sub_total") is not None else o.get("subtotal"))
     payment = _num(o.get("total") if o.get("total") not in (None, "", 0, "0") else
                    (o.get("net_total") if o.get("net_total") is not None else o.get("grand_total")))
+    subtotal = _num(o.get("sub_total") if o.get("sub_total") not in (None, "") else
+                    (o.get("subtotal") if o.get("subtotal") is not None else o.get("total_order_value")))
+    if not subtotal:
+        subtotal = payment
     if not payment:
         payment = subtotal
     discount = o.get("total_discount")
     if discount is None or str(discount) == "":
+        discount = o.get("discount")
+    if discount is None or str(discount) == "":
         discount = sum(_num(i.get("total_discount") or i.get("discount") or 0) for i in items)
     discount = _num(discount)
+    method = (o.get("payment_method") or "").strip().lower()
+    is_cod = bool(o.get("cod")) or method == "cod"
 
     shipments = o.get("shipments") or []
     sh = shipments[0] if isinstance(shipments, list) and shipments else (shipments if isinstance(shipments, dict) else {})
+    fwd_ship = _num(sh.get("shipping_charges") or sh.get("cost") or o.get("shipping_charges") or 0)
+    rto_charge = _num(sh.get("rto_charges") or sh.get("rto_charge") or 0)
     original = o.get("status") or o.get("current_status") or ""
     normalized = normalize_status(original)
     rto_status = normalized if normalized in RTO_STATUSES else "Not RTO"
@@ -172,12 +195,17 @@ def _map_order(o: dict) -> dict:
         "external_order_id": str(o.get("channel_order_id") or o.get("order_id") or o.get("id") or ""),
         "shiprocket_order_id": str(o.get("id") or o.get("order_id") or ""),
         "shipment_id": str(sh.get("id") or sh.get("shipment_id") or "") or None,
-        "order_date": _date(o.get("order_date")),
+        "order_date": _date(o.get("order_date") or o.get("created_at") or o.get("channel_created_at")),
         "subtotal": round(subtotal, 2),
         "payment": round(payment, 2),
         "quantity": quantity,
         "discount": round(discount, 2),
         "net_revenue": round(subtotal - discount, 2),
+        "payment_method": "cod" if is_cod else "prepaid",
+        "payment_status": o.get("payment_status"),
+        "is_cod": is_cod,
+        "forward_shipping_charge": round(fwd_ship, 2),
+        "rto_charge": round(rto_charge, 2),
         "original_status": original,
         "normalized_status": normalized,
         "courier_name": sh.get("courier") or sh.get("courier_name"),

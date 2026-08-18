@@ -86,6 +86,22 @@ async def get_dashboard(start: date, end: date) -> dict:
     other_expenses = round(total_expenses - ad_spend - shipping_cost - product_cost, 2)
     net_profit = round(net_revenue - total_expenses, 2)
 
+    LIVE = {"Pending", "Processing", "Pickup Pending", "Picked Up", "In Transit"}
+    money_received = money_pending = fwd_total = rto_charge_total = 0.0
+    for o in orders:
+        pay = o.get("payment") or 0
+        ns = o.get("normalized_status")
+        if o.get("is_cod"):
+            if ns == "Delivered":
+                money_received += pay
+            elif ns in LIVE:
+                money_pending += pay
+        elif ns not in ("Cancelled", "Returned"):
+            money_received += pay
+        fwd_total += o.get("forward_shipping_charge") or 0
+        if ns in RTO_STATUSES:
+            rto_charge_total += o.get("rto_charge") or 0
+
     kpis = {
         "total_orders": total_orders if has_orders else None,
         "total_quantity": total_quantity if has_orders else None,
@@ -99,6 +115,11 @@ async def get_dashboard(start: date, end: date) -> dict:
         "shipping_cost": shipping_cost if shipping_cost else (0 if total_expenses else None),
         "product_cost": product_cost if product_cost else (0 if total_expenses else None),
         "other_expenses": other_expenses if total_expenses else None,
+        "money_received": round(money_received, 2) if has_orders else None,
+        "money_to_be_received": round(money_pending, 2) if has_orders else None,
+        "forward_shipping": round(fwd_total, 2) if has_orders else None,
+        "rto_charge": round(rto_charge_total, 2) if has_orders else None,
+        "total_shipping": round(fwd_total + rto_charge_total, 2) if has_orders else None,
     }
     not_recorded = [k for k, v in kpis.items() if v is None]
 
@@ -163,3 +184,57 @@ async def dashboard(start: str = None, end: str = None, user=Depends(get_current
     if (e - s).days > 400:
         s = e - timedelta(days=400)
     return await get_dashboard(s, e)
+
+
+@dashboard_router.get("/costs")
+async def costs(group: str = "day", start: str = None, end: str = None, user=Depends(get_current_user)):
+    today = date.today()
+    e = date.fromisoformat(end) if end else today
+    s = date.fromisoformat(start) if start else (e - timedelta(days=29))
+    if s > e:
+        s, e = e, s
+    next_day = (e + timedelta(days=1)).isoformat()
+    orders = await db.orders.find(
+        {"source_system": "shiprocket", "order_date": {"$gte": s.isoformat(), "$lt": next_day}},
+        {"raw_payload": 0}).to_list(50000)
+    LIVE = {"Pending", "Processing", "Pickup Pending", "Picked Up", "In Transit"}
+
+    def period(od):
+        ds = str(od)[:10]
+        try:
+            dt = date.fromisoformat(ds)
+        except ValueError:
+            return None
+        if group == "month":
+            return ds[:7]
+        if group == "week":
+            return (dt - timedelta(days=dt.weekday())).isoformat()
+        return ds
+
+    agg = defaultdict(lambda: {"money_received": 0.0, "money_to_be_received": 0.0,
+                               "forward_shipping": 0.0, "rto_charge": 0.0, "orders": 0})
+    for o in orders:
+        p = period(o.get("order_date"))
+        if not p:
+            continue
+        a = agg[p]
+        a["orders"] += 1
+        pay = o.get("payment") or 0
+        ns = o.get("normalized_status")
+        if o.get("is_cod"):
+            if ns == "Delivered":
+                a["money_received"] += pay
+            elif ns in LIVE:
+                a["money_to_be_received"] += pay
+        elif ns not in ("Cancelled", "Returned"):
+            a["money_received"] += pay
+        a["forward_shipping"] += o.get("forward_shipping_charge") or 0
+        if ns in RTO_STATUSES:
+            a["rto_charge"] += o.get("rto_charge") or 0
+    series = []
+    for kk in sorted(agg):
+        v = {k2: (round(v2, 2) if isinstance(v2, float) else v2) for k2, v2 in agg[kk].items()}
+        v["period"] = kk
+        v["total_shipping"] = round(v["forward_shipping"] + v["rto_charge"], 2)
+        series.append(v)
+    return {"group": group, "series": series}

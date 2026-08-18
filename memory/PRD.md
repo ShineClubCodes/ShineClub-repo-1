@@ -110,6 +110,14 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 
+## Payment + Money/Shipping panels (2026-08)
+- Fixed payment=0: Shiprocket has no `sub_total`; order value is in `total`. Also parsed Shiprocket's human date format ("19 Jul 2026, 10:41 AM") + `created_at` fallback to ISO (order_date was null → dashboard filtered everything out). Re-migrated all 368 existing orders in place (no re-sync).
+- New fields on orders: payment, payment_method (cod/prepaid), payment_status, is_cod, forward_shipping_charge, rto_charge. Orders "Subtotal" column renamed "Payment".
+- Dashboard KPIs added: money_received (prepaid non-cancelled + COD delivered), money_to_be_received (COD in-flight), forward_shipping, rto_charge, total_shipping. New Money panel + Shipping Costs panel with Day/Week/Month toggle via `GET /api/dashboard/costs?group=day|week|month`.
+- KNOWN LIMIT: forward/RTO shipping charges = ₹0 because Shiprocket's orders API does not return freight (`shipping_charges`/`cost` empty). Real charges require the Shiprocket billing/passbook API — fields+panels are ready for it.
+- Webhook moved to neutral path `/api/hooks/fulfilment` (Shiprocket blocks URLs containing shiprocket/sr/kr/kartrocket).
+- Verified via curl + screenshot: 368 orders, gross ₹3,58,945, RTO rate 10.3%, money received ₹1,92,661 / to-be ₹93,706, costs grouping day/week/month.
+
 ## Shopify → Shiprocket migration (2026-08)
 - Shopify FULLY removed: deleted backend `shopify_integration.py`, frontend `ShopifyIntegration.jsx`, nav item, dashboard references, seeded Shopify orders/order_items, and `shopify_config`. `seed_sample_data` no longer runs (no mock/seed order data).
 - Shiprocket is the SINGLE source of truth (`backend/shiprocket_integration.py`, `/api/shiprocket/*`): API-user email+password → bearer token (~240h, Fernet-encrypted, auto re-login); `/connect /status /disconnect /sync (bg full pagination) /sync/progress /orders /webhook (x-api-key)`. Order model has NO customer/PII (external_order_id, shiprocket_order_id, order_date, subtotal, quantity=sum(units), discount, net_revenue, original+normalized status, courier, awb, shipped/delivered/rto dates, rto_status). Idempotent upsert. Status normalized into dashboard categories; background tracking enrichment → `shipment_events`.
