@@ -68,6 +68,11 @@ export default function ShopifyIntegration() {
     onSuccess: (d) => { toast.success(`Webhooks registered (${d.registered.length} topics)`); qc.invalidateQueries({ queryKey: ["shopify-webhooks"] }); qc.invalidateQueries({ queryKey: ["shopify-status"] }); },
     onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)),
   });
+  const refresh = useMutation({
+    mutationFn: async () => (await api.post("/shopify/refresh")).data,
+    onSuccess: (d) => { d.has_order_access ? toast.success(d.message) : toast.warning(d.message); qc.invalidateQueries({ queryKey: ["shopify-status"] }); },
+    onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)),
+  });
 
   const s = data?.summary || {};
   let orders = data?.orders || [];
@@ -80,9 +85,16 @@ export default function ShopifyIntegration() {
       {scopeError && (
         <div className="rounded-lg border border-red-500/30 bg-red-500/[0.07] px-4 py-3 text-sm text-red-200 space-y-1.5" data-testid="shopify-scope-error">
           <p className="font-medium flex items-center gap-1.5"><AlertTriangle className="h-4 w-4" /> Shopify needs permission to read your data</p>
-          <p className="text-red-200/80">Your store is connected, but the app hasn't been approved for the required Admin API scopes. In the Shopify Dev Dashboard open your app → Configuration → Admin API access scopes and enable:</p>
-          <p className="text-red-100 font-mono text-xs bg-black/30 rounded px-2 py-1">{(status?.missing_scopes?.length ? status.missing_scopes : ["read_orders", "read_products", "read_customers"]).join(", ")}, read_fulfillments, read_returns, read_all_orders</p>
-          <p className="text-red-200/80">Approve <b>Protected Customer Data</b> access, save, re-install/approve the app on your store, then click <b>Sync Now</b>.</p>
+          <p className="text-red-200/80">Your store is connected, but the access token currently carries <b>no order scopes</b> (granted: <span className="font-mono">{status?.granted_scopes ? status.granted_scopes : "none"}</span>). Configuring scopes alone is <b>not enough</b> — complete all three steps in the Shopify Dev Dashboard:</p>
+          <ol className="list-decimal list-inside text-red-200/80 space-y-0.5">
+            <li>Add Admin API scopes: <span className="font-mono text-red-100">read_orders, read_products, read_fulfillments, read_returns, read_all_orders</span></li>
+            <li><b>Release a new app version</b> that includes these scopes.</li>
+            <li><b>Update / re-install</b> the app on your store so the install picks up the new version.</li>
+          </ol>
+          <p className="text-red-200/80">Then click <b>Refresh Permissions</b> and <b>Sync Now</b>. (Customer personal data is never stored — only order financials.)</p>
+          <Button size="sm" onClick={() => refresh.mutate()} disabled={refresh.isPending} className="mt-1 bg-red-500/80 text-white hover:bg-red-500" data-testid="shopify-refresh">
+            {refresh.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />} Refresh Permissions
+          </Button>
         </div>
       )}
 
@@ -107,6 +119,7 @@ export default function ShopifyIntegration() {
               <p className="text-slate-500 mt-0.5">Last synced: {status.last_synced_at_ist || "never"}</p>
             </div>
             <div className="flex gap-2">
+              <Button variant="outline" onClick={() => refresh.mutate()} disabled={refresh.isPending} className="border-white/10" data-testid="shopify-refresh-btn"><RefreshCw className="h-4 w-4 mr-2" /> Refresh Permissions</Button>
               <Button onClick={() => sync.mutate()} disabled={sync.isPending} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="shopify-sync">
                 {sync.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />} Sync Now
               </Button>
@@ -161,23 +174,22 @@ export default function ShopifyIntegration() {
             {["all", "Not RTO", "RTO Initiated", "RTO In Transit", "RTO Delivered", "RTO Received"].map((r) => (
               <Button key={r} size="sm" variant={rtoFilter === r ? "default" : "outline"} onClick={() => setRtoFilter(r)} className={rtoFilter === r ? "bg-slate-600 text-white" : "border-white/10 text-slate-400"} data-testid={`rto-${r}`}>{r === "all" ? "RTO: All" : r}</Button>
             ))}
-            <div className="relative"><Search className="h-4 w-4 absolute left-2.5 top-2.5 text-slate-500" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Order #, Shopify ID, customer…" className="pl-8 w-64 bg-[#141821] border-white/10" data-testid="shopify-search" /></div>
+            <div className="relative"><Search className="h-4 w-4 absolute left-2.5 top-2.5 text-slate-500" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Order #, Shopify ID…" className="pl-8 w-64 bg-[#141821] border-white/10" data-testid="shopify-search" /></div>
           </div>
 
           <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="shopify-orders-table">
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader><TableRow className="border-white/5 hover:bg-transparent">
-                  {["Order #", "Date", "Customer", "Subtotal", "Discount", "Shipping", "Tax", "Total", "Payment", "Fulfillment", "RTO"].map((h) => <TableHead key={h} className="text-slate-400 whitespace-nowrap">{h}</TableHead>)}
+                  {["Order #", "Date", "Subtotal", "Discount", "Shipping", "Tax", "Total", "Payment", "Fulfillment", "RTO"].map((h) => <TableHead key={h} className="text-slate-400 whitespace-nowrap">{h}</TableHead>)}
                 </TableRow></TableHeader>
                 <TableBody>
                   {orders.length === 0 ? (
-                    <TableRow><TableCell colSpan={11} className="h-24 text-center text-slate-500">No orders. Click Sync Now.</TableCell></TableRow>
+                    <TableRow><TableCell colSpan={10} className="h-24 text-center text-slate-500">No orders. Click Sync Now.</TableCell></TableRow>
                   ) : orders.map((o) => (
                     <TableRow key={o.id} className="border-white/5">
                       <TableCell className="text-slate-200">{o.order_number}</TableCell>
                       <TableCell className="text-slate-400 whitespace-nowrap">{(o.placed_at || "").slice(0, 10)}</TableCell>
-                      <TableCell className="text-slate-300">{o.customer_name || "—"}</TableCell>
                       <TableCell className="tabular-nums">{inr(o.subtotal)}</TableCell>
                       <TableCell className="tabular-nums">{inr(o.total_discount)}</TableCell>
                       <TableCell className="tabular-nums text-slate-400">{o.shipping_charged == null ? "Not recorded" : inr(o.shipping_charged)}</TableCell>

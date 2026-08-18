@@ -11,6 +11,7 @@ import hmac
 import base64
 import hashlib
 import logging
+from datetime import datetime, timezone, timedelta
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Body, Request
@@ -55,7 +56,28 @@ async def _exchange_token(shop: str, client_id: str, client_secret: str) -> str:
     if r.status_code != 200:
         raise HTTPException(status_code=400,
                             detail=f"Shopify token exchange failed ({r.status_code}): {r.text[:200]}")
-    return r.json().get("access_token")
+    return r.json()  # {access_token, scope, expires_in}
+
+
+async def _get_valid_token(cfg: dict) -> str:
+    """Return a non-expired access token, re-exchanging via client_credentials if needed.
+    client_credentials tokens are short-lived, so we refresh before expiry."""
+    exp = cfg.get("token_expires_at")
+    if exp:
+        try:
+            if datetime.fromisoformat(exp) > datetime.now(timezone.utc) + timedelta(minutes=2):
+                return _dec(cfg["access_token_enc"])
+        except Exception:
+            pass
+    td = await _exchange_token(cfg["shop_domain"], cfg["client_id"], _dec(cfg["client_secret_enc"]))
+    token = td.get("access_token")
+    await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": {
+        "access_token_enc": _enc(token),
+        "granted_scopes": td.get("scope") or "",
+        "token_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=int(td.get("expires_in", 3600)))).isoformat(),
+        "updated_at": now_iso(),
+    }})
+    return token
 
 
 class ShopifyScopeError(Exception):
@@ -117,9 +139,12 @@ async def connect(payload: dict = Body(...), user=Depends(get_current_user)):
     if not shop.endswith("myshopify.com"):
         raise HTTPException(status_code=400, detail="Use the myshopify.com domain, e.g. your-store.myshopify.com")
 
-    token = await _exchange_token(shop, client_id, client_secret)
+    td = await _exchange_token(shop, client_id, client_secret)
+    token = td.get("access_token")
     if not token:
         raise HTTPException(status_code=400, detail="No access token returned by Shopify")
+    granted = td.get("scope") or ""
+    expires_at = (datetime.now(timezone.utc) + timedelta(seconds=int(td.get("expires_in", 3600)))).isoformat()
     # verify with a harmless call
     try:
         shop_data, _ = await _api_get(shop, token, "shop.json")
@@ -130,10 +155,13 @@ async def connect(payload: dict = Body(...), user=Depends(get_current_user)):
     await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": {
         "_id": CONFIG_ID, "shop_domain": shop, "client_id": client_id,
         "client_secret_enc": _enc(client_secret), "access_token_enc": _enc(token),
+        "granted_scopes": granted, "token_expires_at": expires_at,
         "api_version": API_VERSION, "store_name": store_name,
-        "status": "connected", "connected_at": now_iso(), "updated_at": now_iso(),
+        "status": "connected", "missing_scopes": None,
+        "connected_at": now_iso(), "updated_at": now_iso(),
     }}, upsert=True)
-    return {"status": "connected", "store_name": store_name, "shop_domain": shop}
+    return {"status": "connected", "store_name": store_name, "shop_domain": shop,
+            "granted_scopes": granted}
 
 
 @shopify_router.get("/status")
@@ -144,9 +172,33 @@ async def status(user=Depends(get_current_user)):
     return {"status": cfg.get("status", "not_connected"),
             "store_name": cfg.get("store_name"), "shop_domain": cfg.get("shop_domain"),
             "missing_scopes": cfg.get("missing_scopes"),
+            "granted_scopes": cfg.get("granted_scopes"),
+            "has_order_access": "read_orders" in (cfg.get("granted_scopes") or ""),
             "webhooks_registered": cfg.get("webhooks_registered", False),
             "last_synced_at": cfg.get("last_synced_at"),
             "last_synced_at_ist": db_layer.to_ist(cfg.get("last_synced_at")) if cfg.get("last_synced_at") else None}
+
+
+@shopify_router.post("/refresh")
+async def refresh_token(user=Depends(get_current_user)):
+    """Re-mint the client_credentials token so it picks up newly released/installed scopes."""
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Shopify not connected")
+    td = await _exchange_token(cfg["shop_domain"], cfg["client_id"], _dec(cfg["client_secret_enc"]))
+    granted = td.get("scope") or ""
+    await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": {
+        "access_token_enc": _enc(td.get("access_token")), "granted_scopes": granted,
+        "token_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=int(td.get("expires_in", 3600)))).isoformat(),
+        "status": "connected", "missing_scopes": None, "updated_at": now_iso(),
+    }})
+    has = "read_orders" in granted
+    return {"granted_scopes": granted, "has_order_access": has,
+            "message": ("Token refreshed — read_orders is granted. Click Sync Now."
+                        if has else
+                        "Token refreshed, but the token still carries NO order scopes. In the Shopify Dev "
+                        "Dashboard you must RELEASE a new app version that includes the scopes, then UPDATE/"
+                        "re-install the app on your store — configuring scopes alone is not enough.")}
 
 
 @shopify_router.post("/disconnect")
@@ -185,10 +237,8 @@ def _map_order(o: dict) -> dict:
         "order_status": "cancelled" if o.get("cancelled_at") else "open",
         "cancelled_at": o.get("cancelled_at"),
         "cancel_reason": o.get("cancel_reason"),
-        "customer_name": ((o.get("customer") or {}).get("first_name", "") + " " +
-                          (o.get("customer") or {}).get("last_name", "")).strip() or None,
-        "customer_email": o.get("email"),
-        "customer_phone": o.get("phone"),
+        # customer PII intentionally NOT stored (privacy) — order financials only
+        "customer_name": None, "customer_email": None, "customer_phone": None,
         "source_name": o.get("source_name"),
         "refund_count": len(o.get("refunds", [])),
         "refund_amount": round(sum(
@@ -251,7 +301,7 @@ async def sync(user=Depends(get_current_user)):
     if not cfg:
         raise HTTPException(status_code=400, detail="Shopify not connected")
     shop = cfg["shop_domain"]
-    token = _dec(cfg["access_token_enc"])
+    token = await _get_valid_token(cfg)
     incremental = bool(cfg.get("last_synced_at"))
     log_id = await db_layer.start_sync("shopify", "orders", "incremental" if incremental else "full")
     processed = created = updated = failed = 0
@@ -391,7 +441,7 @@ async def shopify_webhook(request: Request):
         elif topic.startswith("refunds/"):
             oid = payload.get("order_id")
             if oid:
-                o, _ = await _api_get(cfg["shop_domain"], _dec(cfg["access_token_enc"]),
+                o, _ = await _api_get(cfg["shop_domain"], await _get_valid_token(cfg),
                                       f"orders/{oid}.json")
                 if o.get("order"):
                     await _persist_order(o["order"])
@@ -405,7 +455,7 @@ async def webhooks_register(user=Depends(get_current_user)):
     cfg = await _get_config()
     if not cfg:
         raise HTTPException(status_code=400, detail="Shopify not connected")
-    shop = cfg["shop_domain"]; token = _dec(cfg["access_token_enc"])
+    shop = cfg["shop_domain"]; token = await _get_valid_token(cfg)
     try:
         results = await _register_webhooks(shop, token)
     except ShopifyScopeError as e:
@@ -420,7 +470,7 @@ async def webhooks_list(user=Depends(get_current_user)):
     cfg = await _get_config()
     if not cfg:
         raise HTTPException(status_code=400, detail="Shopify not connected")
-    shop = cfg["shop_domain"]; token = _dec(cfg["access_token_enc"])
+    shop = cfg["shop_domain"]; token = await _get_valid_token(cfg)
     try:
         data, _ = await _api_get(shop, token, "webhooks.json", {"limit": 250})
     except ShopifyScopeError as e:

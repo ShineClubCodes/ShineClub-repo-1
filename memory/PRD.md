@@ -99,6 +99,13 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Frontend: Real-time Webhooks card (data-testid shopify-webhooks-card, shopify-register-webhooks) showing registered topics as badges.
 - Note: order webhook topics require read_orders scope — they register automatically once the user grants scopes and runs Sync.
 
+## Shopify scope diagnosis + token robustness + privacy (2026-08)
+- ROOT CAUSE proven: even after re-minting a fresh client_credentials token, the token's `scope` is EMPTY ("") and both REST (`403 requires merchant approval for read_orders`) and GraphQL (`Access denied for orders field`) are denied. So NO API/GraphQL workaround exists — the token has zero permissions. Per Shopify: adding scopes in config is insufficient; the app VERSION must be RELEASED with the scopes and the INSTALL updated/re-installed, then the token picks them up. (For a merchant's own custom app, Protected Customer Data is auto-available — the blocker is purely the released-version/install scope grant.)
+- Token robustness: client_credentials tokens are short-lived. Added `_get_valid_token(cfg)` that re-exchanges before expiry (stores token_expires_at + granted_scopes); used by sync + all webhook calls. New `POST /api/shopify/refresh` re-mints the token and reports granted_scopes + has_order_access with actionable guidance. `/status` now returns granted_scopes + has_order_access.
+- Privacy: `_map_order` no longer stores customer PII (name/email/phone set to None) — order financials only (id, number, dates, totals, discounts, tax, shipping, quantities, line items, fulfillment, refunds). Removed the Customer column from the Shopify orders UI.
+- Frontend: scope-error banner rewritten with the real 3-step fix + "Refresh Permissions" button (data-testid shopify-refresh / shopify-refresh-btn) showing currently granted scopes.
+
+
 
 
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
