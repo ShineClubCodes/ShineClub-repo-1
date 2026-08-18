@@ -1,0 +1,20 @@
+{
+  "summary": "Verified Google Sheets OAuth hardening (backend + frontend). Backend: added 5 new pytest cases for /api/sheets/status, /api/oauth/sheets/login (auth + unauth), /api/oauth/sheets/callback with error=access_denied and with unknown-state — all 5 pass. Callback returns 307 redirect to FRONTEND_URL with ?sheets=error (never 500); authed /oauth/sheets/login returns 307 to accounts.google.com since GOOGLE_CLIENT_ID/SECRET are configured; unauth returns 401; /sheets/status returns configured=true, connected=false. Frontend: logged in as admin, visited /?sheets=error — the Google Sheets panel auto-opens, an error toast mentioning 'External audience / approved Test user' is shown, and the ?sheets query param is stripped from the URL via history.replaceState; /?sheets=connected shows the success 'connected' toast and cleans URL; the 'sheets-not-configured' banner is absent and the sheets-connect-button is present and ENABLED (not disabled).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/backend_test.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "google_sheets.sheets_callback catches token-exchange failures and unknown-state gracefully; good.",
+    "connectGoogle uses (window.top||window).location to escape the preview iframe for the Google consent screen — correct.",
+    "Dashboard.jsx useEffect toast + replaceState runs once on mount; if user revisits with the query it works because history is cleaned. Fine."
+  ],
+  "updated_files": ["/app/backend/tests/backend_test.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (admin)",
+  "seed_data_creation": "None.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Sheets OAuth endpoints are covered by backend_test.py tests: test_sheets_status_configured, test_sheets_login_unauth, test_sheets_login_auth_redirects_to_google, test_sheets_callback_error_redirects_gracefully, test_sheets_callback_unknown_state_no_error. Real Google consent completion cannot be automated — only redirect/graceful handling was verified.",
+  "rca of the issue": "Original user report ('you do not have access to this document' on Google consent screen) is a Google Cloud OAuth consent-screen configuration issue (Audience=Internal or the account not added as a Test user) external to our code. Mitigation implemented and verified: (1) callback redirects to /?sheets=error instead of 500ing, (2) frontend surfaces a targeted toast explaining Audience/Test-user requirement, (3) connectGoogle breaks out of preview iframe so Google's consent loads top-level."
+}

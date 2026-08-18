@@ -10,6 +10,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import SheetsSync from "@/pages/SheetsSync";
+import { toast } from "sonner";
 import {
   Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert,
 } from "lucide-react";
@@ -174,6 +175,22 @@ function EntityTable({ entity }) {
 export default function Dashboard() {
   const { user, logout } = useAuth();
   const [active, setActive] = useState("overview");
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const s = params.get("sheets");
+    if (s) {
+      setActive("sheets");
+      if (s === "connected") toast.success("Google account connected");
+      else if (s === "scope_error")
+        toast.error("Missing Sheets permission — re-connect and allow spreadsheet access.");
+      else
+        toast.error(
+          "Google connection failed. Ensure your OAuth app Audience is External and your account is an approved Test user."
+        );
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
 
   const activeEntity = useMemo(
     () => ALL_ENTITIES.find((e) => e.key === active),

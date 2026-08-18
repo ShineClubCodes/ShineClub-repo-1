@@ -164,6 +164,50 @@ def test_get_404(auth_session):
     assert r.status_code == 404
 
 
+# -- Google Sheets OAuth hardening --
+def test_sheets_status_configured(auth_session):
+    r = auth_session.get(f"{API}/sheets/status")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["configured"] is True
+    assert body["connected"] is False
+
+
+def test_sheets_login_unauth():
+    # no cookies -> should 401 (not crash)
+    r = requests.get(f"{API}/oauth/sheets/login", allow_redirects=False)
+    assert r.status_code in (401, 400), r.status_code
+
+
+def test_sheets_login_auth_redirects_to_google(auth_session):
+    r = auth_session.get(f"{API}/oauth/sheets/login", allow_redirects=False)
+    assert r.status_code == 307, f"expected 307, got {r.status_code}"
+    loc = r.headers.get("location", "")
+    assert "accounts.google.com" in loc, loc
+
+
+def test_sheets_callback_error_redirects_gracefully():
+    r = requests.get(
+        f"{API}/oauth/sheets/callback",
+        params={"state": "unknown-state-xyz", "error": "access_denied"},
+        allow_redirects=False,
+    )
+    assert r.status_code == 307, r.status_code
+    loc = r.headers.get("location", "")
+    assert "sheets=error" in loc, loc
+    assert loc.startswith("https://shineclub-metrics.preview.emergentagent.com"), loc
+
+
+def test_sheets_callback_unknown_state_no_error():
+    r = requests.get(
+        f"{API}/oauth/sheets/callback",
+        params={"state": "unknown-state-xyz", "code": "irrelevant"},
+        allow_redirects=False,
+    )
+    assert r.status_code == 307
+    assert "sheets=error" in r.headers.get("location", "")
+
+
 def test_logout(auth_session):
     # use separate session so we don't destroy shared one
     s = requests.Session()

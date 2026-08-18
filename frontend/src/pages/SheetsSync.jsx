@@ -26,6 +26,7 @@ export default function SheetsSync() {
 
   const { data: status, isLoading } = useQuery({
     queryKey: ["sheets-status"],
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       const { data } = await api.get("/sheets/status");
       if (data.config) {
@@ -81,7 +82,13 @@ export default function SheetsSync() {
     );
 
   const connectGoogle = () => {
-    window.location.href = `${API}/oauth/sheets/login`;
+    const url = `${API}/oauth/sheets/login`;
+    // Break out of the preview iframe so Google's consent screen loads top-level.
+    try {
+      (window.top || window).location.href = url;
+    } catch {
+      window.location.href = url;
+    }
   };
 
   return (
