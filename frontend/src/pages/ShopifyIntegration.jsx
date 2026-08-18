@@ -88,8 +88,8 @@ export default function ShopifyIntegration() {
           <p className="text-red-200/80">Your store is connected, but the access token currently carries <b>no order scopes</b> (granted: <span className="font-mono">{status?.granted_scopes ? status.granted_scopes : "none"}</span>). Configuring scopes alone is <b>not enough</b> — complete all three steps in the Shopify Dev Dashboard:</p>
           <ol className="list-decimal list-inside text-red-200/80 space-y-0.5">
             <li>Add Admin API scopes: <span className="font-mono text-red-100">read_orders, read_products, read_fulfillments, read_returns, read_all_orders</span></li>
-            <li><b>Release a new app version</b> that includes these scopes.</li>
-            <li><b>Update / re-install</b> the app on your store so the install picks up the new version.</li>
+            <li><b>Release a new app version</b> with these scopes.</li>
+            <li><b>Click the "Install" (or "Update") button</b> on the app in the Dev Dashboard — this is the step that actually grants the scopes to your store. If it still shows none, <b>Uninstall then Install again</b>.</li>
           </ol>
           <p className="text-red-200/80">Then click <b>Refresh Permissions</b> and <b>Sync Now</b>. (Customer personal data is never stored — only order financials.)</p>
           <Button size="sm" onClick={() => refresh.mutate()} disabled={refresh.isPending} className="mt-1 bg-red-500/80 text-white hover:bg-red-500" data-testid="shopify-refresh">

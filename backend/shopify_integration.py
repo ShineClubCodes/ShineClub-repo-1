@@ -126,6 +126,19 @@ async def _api_get(shop: str, token: str, path: str, params: dict | None = None)
     raise HTTPException(status_code=429, detail="Shopify rate limit — try again")
 
 
+async def _installed_scopes(shop: str, token: str) -> list:
+    """Authoritative list of scope handles actually granted to THIS store install."""
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.post(
+                f"https://{shop}/admin/api/{API_VERSION}/graphql.json",
+                headers={"X-Shopify-Access-Token": token, "Content-Type": "application/json"},
+                json={"query": "{ currentAppInstallation { accessScopes { handle } } }"})
+        return [s["handle"] for s in r.json()["data"]["currentAppInstallation"]["accessScopes"]]
+    except Exception:
+        return []
+
+
 # --------------------------------------------------------------------------- #
 # connection
 # --------------------------------------------------------------------------- #
@@ -186,19 +199,22 @@ async def refresh_token(user=Depends(get_current_user)):
     if not cfg:
         raise HTTPException(status_code=400, detail="Shopify not connected")
     td = await _exchange_token(cfg["shop_domain"], cfg["client_id"], _dec(cfg["client_secret_enc"]))
-    granted = td.get("scope") or ""
+    token = td.get("access_token")
+    installed = await _installed_scopes(cfg["shop_domain"], token)
+    granted = ",".join(installed) if installed else (td.get("scope") or "")
     await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": {
-        "access_token_enc": _enc(td.get("access_token")), "granted_scopes": granted,
+        "access_token_enc": _enc(token), "granted_scopes": granted,
         "token_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=int(td.get("expires_in", 3600)))).isoformat(),
         "status": "connected", "missing_scopes": None, "updated_at": now_iso(),
     }})
-    has = "read_orders" in granted
-    return {"granted_scopes": granted, "has_order_access": has,
+    has = "read_orders" in installed
+    return {"granted_scopes": granted, "installed_scopes": installed, "has_order_access": has,
             "message": ("Token refreshed — read_orders is granted. Click Sync Now."
                         if has else
-                        "Token refreshed, but the token still carries NO order scopes. In the Shopify Dev "
-                        "Dashboard you must RELEASE a new app version that includes the scopes, then UPDATE/"
-                        "re-install the app on your store — configuring scopes alone is not enough.")}
+                        "Refreshed, but this store's app install still has NO scopes. Adding scopes and "
+                        "releasing a version is not enough — click the INSTALL (or Update) button on the app "
+                        "in the Dev Dashboard to re-grant the scopes to your store (or Uninstall then Install "
+                        "again), then Refresh once more.")}
 
 
 @shopify_router.post("/disconnect")
