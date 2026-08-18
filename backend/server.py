@@ -17,6 +17,7 @@ from seed import seed_sample_data
 from expenses import (
     expenses_router, partners_router, ensure_expense_indexes, seed_expenses_data,
 )
+from db_layer import ensure_external_indexes
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -85,6 +86,7 @@ async def startup():
     await db.orders.create_index("external_id")
     await db.daily_summaries.create_index("date", unique=True)
     await ensure_expense_indexes()
+    await ensure_external_indexes()
     await seed_admin()
     await seed_sample_data()
     await seed_expenses_data()

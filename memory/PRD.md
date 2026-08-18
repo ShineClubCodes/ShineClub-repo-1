@@ -51,6 +51,14 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Import Replace Mode (2026-08): /api/expenses/import accepts mode=append|replace; replace drops previously-imported rows of the same sheet type (keyed on source_file, preserving manually-added rows) so re-uploads update instead of duplicating. UI checkbox "Replace existing imported rows".
 - Monthly Trends (2026-08): /api/expenses/trends returns month-by-month Total/Marketing/Shipping/Inventory; UI shows a "Monthly Spend Trend" line chart. Both tested 100%.
 
+## Data-access layer (2026-08)
+- Added /app/backend/db_layer.py: generic async CRUD + idempotent `upsert_external(collection, source_system, external_id, data, raw_payload)` that inserts-or-updates (never duplicates), preserves created_at, updates raw_payload.
+- Unique compound index (source_system, external_id) on products/orders/order_items/payments/refunds/shipments/ad_spend/settlements (partial where external_id is a string) — blocks duplicate imports across a source; same external_id allowed across different sources.
+- raw_payload:dict stored on documents (BaseDocument) for debugging/reconciliation.
+- Timestamps stored UTC (ISO); /app/backend/timeutils.py provides to_ist / to_ist_iso for Asia/Kolkata display (+05:30); db_layer.with_ist attaches *_ist copies.
+- Sync-log lifecycle helpers start_sync/finish_sync; SyncLog gained records_processed + errors[]. 
+- Tested: /app/backend/tests/test_db_layer.py — 7/7 pass (create, idempotent upsert, unique-index enforcement, cross-source allowed, CRUD, IST conversion, sync-log lifecycle). No integrations/dashboard/AI added.
+
 ## Personas
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 

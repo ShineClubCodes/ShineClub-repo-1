@@ -35,6 +35,7 @@ class BaseDocument(BaseModel):
     id: Optional[PyObjectId] = Field(default=None, alias="_id")
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    raw_payload: Optional[dict] = None  # original source payload for debugging/reconciliation
 
     @classmethod
     def from_mongo(cls, doc):
@@ -341,11 +342,13 @@ class SyncLogBase(BaseModel):
     sync_type: str = "incremental"               # full|incremental|manual|webhook
     entity: str = "orders"
     status: str = "success"                      # running|success|failed|partial
+    records_processed: int = 0
     records_fetched: int = 0
     records_created: int = 0
     records_updated: int = 0
     records_deleted: int = 0
     records_failed: int = 0
+    errors: List[str] = []
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
     duration_ms: Optional[int] = None
