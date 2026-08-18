@@ -91,6 +91,15 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Frontend: red "Permission needed" badge + persistent scope-instructions banner (data-testid shopify-scope-error / shopify-scope-badge) listing missing scopes.
 - USER ACTION REQUIRED to complete sync: enable Admin API scopes read_orders, read_products, read_customers, read_fulfillments, read_returns (+ read_all_orders for orders >60 days), approve Protected Customer Data, re-install/approve app, then Sync Now.
 
+## Shopify webhooks (2026-08)
+- Order mapping refactored into reusable `_map_order` / `_persist_order` (shared by sync + webhooks).
+- Public receiver `POST /api/shopify/webhook`: HMAC-SHA256 verified with app secret (401 on bad sig); handles orders/create, orders/updated, orders/fulfilled, orders/cancelled (upsert order+line items) and refunds/create (refetches order). Verified end-to-end: bad HMAC → 401, valid HMAC → order persisted.
+- `POST /api/shopify/webhooks/register` (idempotent) + `GET /api/shopify/webhooks`. Topics: orders/create, orders/updated, orders/fulfilled, orders/cancelled, refunds/create. Address derived from FRONTEND_URL + /api/shopify/webhook.
+- Auto-registers webhooks after a successful/partial sync (scopes guaranteed at that point). Manual "Register Webhooks" button in UI; both surface the same clean scope-guidance (403) when read_orders isn't granted yet.
+- Frontend: Real-time Webhooks card (data-testid shopify-webhooks-card, shopify-register-webhooks) showing registered topics as badges.
+- Note: order webhook topics require read_orders scope — they register automatically once the user grants scopes and runs Sync.
+
+
 
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 

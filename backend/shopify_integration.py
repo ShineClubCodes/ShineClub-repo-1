@@ -7,12 +7,13 @@ never returned to the frontend. All Shopify calls go through this service layer.
 """
 import os
 import re
+import hmac
 import base64
 import hashlib
 import logging
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Body
+from fastapi import APIRouter, Depends, HTTPException, Body, Request
 from cryptography.fernet import Fernet
 
 from database import db, now_iso
@@ -67,6 +68,8 @@ class ShopifyScopeError(Exception):
 _SCOPE_RE = re.compile(r"read_[a-z_]+")
 REQUIRED_SCOPES = ["read_orders", "read_products", "read_customers",
                    "read_fulfillments", "read_returns"]
+WEBHOOK_TOPICS = ["orders/create", "orders/updated", "orders/fulfilled",
+                  "orders/cancelled", "refunds/create"]
 
 
 def _scope_help(missing) -> str:
@@ -141,6 +144,7 @@ async def status(user=Depends(get_current_user)):
     return {"status": cfg.get("status", "not_connected"),
             "store_name": cfg.get("store_name"), "shop_domain": cfg.get("shop_domain"),
             "missing_scopes": cfg.get("missing_scopes"),
+            "webhooks_registered": cfg.get("webhooks_registered", False),
             "last_synced_at": cfg.get("last_synced_at"),
             "last_synced_at_ist": db_layer.to_ist(cfg.get("last_synced_at")) if cfg.get("last_synced_at") else None}
 
@@ -161,6 +165,84 @@ def _next_page_info(link: str):
             if "page_info=" in seg:
                 return seg.split("page_info=")[1].split("&")[0]
     return None
+
+
+def _map_order(o: dict) -> dict:
+    oid = str(o["id"])
+    return {
+        "shopify_order_id": oid, "order_number": o.get("name"),
+        "placed_at": o.get("created_at"), "shopify_updated_at": o.get("updated_at"),
+        "financial_status": o.get("financial_status"),
+        "fulfillment_status": o.get("fulfillment_status") or "unfulfilled",
+        "payment_status": o.get("financial_status"),
+        "currency": o.get("currency"),
+        "subtotal": float(o.get("subtotal_price") or 0),
+        "total_discount": float(o.get("total_discounts") or 0),
+        "total_amount": float(o.get("total_price") or 0),
+        "total_tax": float(o["total_tax"]) if o.get("total_tax") is not None else None,
+        "shipping_charged": (float(sum(float(s.get("price", 0)) for s in o.get("shipping_lines", [])))
+                             if o.get("shipping_lines") else None),
+        "order_status": "cancelled" if o.get("cancelled_at") else "open",
+        "cancelled_at": o.get("cancelled_at"),
+        "cancel_reason": o.get("cancel_reason"),
+        "customer_name": ((o.get("customer") or {}).get("first_name", "") + " " +
+                          (o.get("customer") or {}).get("last_name", "")).strip() or None,
+        "customer_email": o.get("email"),
+        "customer_phone": o.get("phone"),
+        "source_name": o.get("source_name"),
+        "refund_count": len(o.get("refunds", [])),
+        "refund_amount": round(sum(
+            float(t.get("amount", 0))
+            for rf in o.get("refunds", []) for t in rf.get("transactions", [])), 2),
+        # RTO is NOT from Shopify — authoritative source is Shiprocket (later)
+        "rto_status": "Not Available", "return_status": "Not Available",
+        "rto_date": None, "return_date": None, "rto_reason": None,
+    }
+
+
+async def _persist_order(o: dict) -> str:
+    """Upsert an order and its line items. Returns 'created' or 'updated'."""
+    oid = str(o["id"])
+    action, _ = await db_layer.upsert_external("orders", "shopify", oid, _map_order(o), raw_payload=o)
+    for li in o.get("line_items", []):
+        lid = str(li["id"])
+        await db_layer.upsert_external("order_items", "shopify", lid, {
+            "order_id": None, "shopify_order_id": oid,
+            "product_id": str(li.get("product_id")) if li.get("product_id") else None,
+            "variant_id": str(li.get("variant_id")) if li.get("variant_id") else None,
+            "product_name": li.get("title"), "variant_title": li.get("variant_title"),
+            "sku": li.get("sku"), "quantity": li.get("quantity", 0),
+            "unit_price": float(li.get("price") or 0),
+            "discount": float(sum(float(d.get("amount", 0)) for d in li.get("discount_allocations", []))),
+            "line_total": float(li.get("price") or 0) * li.get("quantity", 0),
+        }, raw_payload=li)
+    return action
+
+
+def _webhook_address() -> str:
+    return f"{os.environ['FRONTEND_URL'].rstrip('/')}/api/shopify/webhook"
+
+
+async def _register_webhooks(shop: str, token: str) -> list:
+    """Idempotently register order/refund webhooks. Requires the relevant read scopes."""
+    address = _webhook_address()
+    existing, _ = await _api_get(shop, token, "webhooks.json", {"limit": 250})
+    have = {(w.get("topic"), w.get("address")) for w in existing.get("webhooks", [])}
+    results = []
+    async with httpx.AsyncClient(timeout=30) as c:
+        for topic in WEBHOOK_TOPICS:
+            if (topic, address) in have:
+                results.append({"topic": topic, "status": "exists"})
+                continue
+            r = await c.post(
+                f"https://{shop}/admin/api/{API_VERSION}/webhooks.json",
+                headers={"X-Shopify-Access-Token": token, "Content-Type": "application/json"},
+                json={"webhook": {"topic": topic, "address": address, "format": "json"}})
+            if r.status_code == 403 or (r.status_code == 422 and "scope" in r.text.lower()):
+                raise ShopifyScopeError(["read_orders"])
+            results.append({"topic": topic, "status": ("created" if r.status_code in (200, 201)
+                                                       else f"error {r.status_code}: {r.text[:120]}")})
+    return results
 
 
 @shopify_router.post("/sync")
@@ -189,51 +271,8 @@ async def sync(user=Depends(get_current_user)):
             for o in data.get("orders", []):
                 processed += 1
                 try:
-                    oid = str(o["id"])
-                    order_doc = {
-                        "shopify_order_id": oid, "order_number": o.get("name"),
-                        "placed_at": o.get("created_at"), "shopify_updated_at": o.get("updated_at"),
-                        "financial_status": o.get("financial_status"),
-                        "fulfillment_status": o.get("fulfillment_status") or "unfulfilled",
-                        "payment_status": o.get("financial_status"),  # kept separate from fulfillment
-                        "currency": o.get("currency"),
-                        "subtotal": float(o.get("subtotal_price") or 0),
-                        "total_discount": float(o.get("total_discounts") or 0),
-                        "total_amount": float(o.get("total_price") or 0),
-                        "total_tax": float(o["total_tax"]) if o.get("total_tax") is not None else None,
-                        "shipping_charged": (float(sum(float(s.get("price", 0)) for s in o.get("shipping_lines", [])))
-                                             if o.get("shipping_lines") else None),
-                        "order_status": "cancelled" if o.get("cancelled_at") else "open",
-                        "cancelled_at": o.get("cancelled_at"),
-                        "cancel_reason": o.get("cancel_reason"),
-                        "customer_name": ((o.get("customer") or {}).get("first_name", "") + " " +
-                                          (o.get("customer") or {}).get("last_name", "")).strip() or None,
-                        "customer_email": o.get("email"),
-                        "customer_phone": o.get("phone"),
-                        "source_name": o.get("source_name"),
-                        "refund_count": len(o.get("refunds", [])),
-                        "refund_amount": round(sum(
-                            float(t.get("amount", 0))
-                            for rf in o.get("refunds", []) for t in rf.get("transactions", [])), 2),
-                        # RTO is NOT from Shopify — authoritative source is Shiprocket (later)
-                        "rto_status": "Not Available", "return_status": "Not Available",
-                        "rto_date": None, "return_date": None, "rto_reason": None,
-                    }
-                    action, _ = await db_layer.upsert_external("orders", "shopify", oid, order_doc, raw_payload=o)
+                    action = await _persist_order(o)
                     created += action == "created"; updated += action == "updated"
-                    # line items
-                    for li in o.get("line_items", []):
-                        lid = str(li["id"])
-                        await db_layer.upsert_external("order_items", "shopify", lid, {
-                            "order_id": None, "shopify_order_id": oid,
-                            "product_id": str(li.get("product_id")) if li.get("product_id") else None,
-                            "variant_id": str(li.get("variant_id")) if li.get("variant_id") else None,
-                            "product_name": li.get("title"), "variant_title": li.get("variant_title"),
-                            "sku": li.get("sku"), "quantity": li.get("quantity", 0),
-                            "unit_price": float(li.get("price") or 0),
-                            "discount": float(sum(float(d.get("amount", 0)) for d in li.get("discount_allocations", []))),
-                            "line_total": float(li.get("price") or 0) * li.get("quantity", 0),
-                        }, raw_payload=li)
                 except Exception as e:
                     failed += 1; errors.append(f"order {o.get('id')}: {e}")
             page_info = _next_page_info(link)
@@ -281,6 +320,11 @@ async def sync(user=Depends(get_current_user)):
     set_fields = {"status": "connected", "missing_scopes": None, "updated_at": now_iso()}
     if status_val in ("success", "partial"):
         set_fields["last_synced_at"] = now_iso()
+        try:
+            await _register_webhooks(shop, token)
+            set_fields["webhooks_registered"] = True
+        except Exception as e:
+            logger.warning(f"Webhook auto-register skipped: {e}")
     await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": set_fields})
     return {"status": status_val, "processed": processed, "created": created,
             "updated": updated, "failed": failed, "errors": errors[:10]}
@@ -319,3 +363,69 @@ async def shopify_orders(search: str = None, start: str = None, end: str = None,
         },
         "orders": docs,
     }
+
+
+# --------------------------------------------------------------------------- #
+# webhooks
+# --------------------------------------------------------------------------- #
+@shopify_router.post("/webhook")
+async def shopify_webhook(request: Request):
+    """Public Shopify webhook receiver — HMAC-verified with the app secret."""
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=404, detail="Shopify not configured")
+    body = await request.body()
+    secret = _dec(cfg["client_secret_enc"]) or ""
+    digest = base64.b64encode(hmac.new(secret.encode(), body, hashlib.sha256).digest()).decode()
+    if not hmac.compare_digest(digest, request.headers.get("X-Shopify-Hmac-Sha256", "")):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    topic = request.headers.get("X-Shopify-Topic", "")
+    import json as _json
+    try:
+        payload = _json.loads(body)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    try:
+        if topic.startswith("orders/"):
+            await _persist_order(payload)
+        elif topic.startswith("refunds/"):
+            oid = payload.get("order_id")
+            if oid:
+                o, _ = await _api_get(cfg["shop_domain"], _dec(cfg["access_token_enc"]),
+                                      f"orders/{oid}.json")
+                if o.get("order"):
+                    await _persist_order(o["order"])
+    except Exception as e:
+        logger.error(f"Webhook {topic} processing error: {e}")
+    return {"ok": True, "topic": topic}
+
+
+@shopify_router.post("/webhooks/register")
+async def webhooks_register(user=Depends(get_current_user)):
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Shopify not connected")
+    shop = cfg["shop_domain"]; token = _dec(cfg["access_token_enc"])
+    try:
+        results = await _register_webhooks(shop, token)
+    except ShopifyScopeError as e:
+        raise HTTPException(status_code=403, detail=_scope_help(e.scopes))
+    await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": {
+        "webhooks_registered": True, "webhook_topics": WEBHOOK_TOPICS, "updated_at": now_iso()}})
+    return {"registered": results, "address": _webhook_address()}
+
+
+@shopify_router.get("/webhooks")
+async def webhooks_list(user=Depends(get_current_user)):
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Shopify not connected")
+    shop = cfg["shop_domain"]; token = _dec(cfg["access_token_enc"])
+    try:
+        data, _ = await _api_get(shop, token, "webhooks.json", {"limit": 250})
+    except ShopifyScopeError as e:
+        raise HTTPException(status_code=403, detail=_scope_help(e.scopes))
+    return {"address": _webhook_address(),
+            "webhooks": [{"id": w.get("id"), "topic": w.get("topic"),
+                          "address": w.get("address"), "created_at": w.get("created_at")}
+                         for w in data.get("webhooks", [])]}

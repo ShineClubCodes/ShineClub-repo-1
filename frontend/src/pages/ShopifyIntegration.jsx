@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
-import { Loader2, Store, Link2, Unlink, RefreshCw, CheckCircle2, AlertTriangle, Search } from "lucide-react";
+import { Loader2, Store, Link2, Unlink, RefreshCw, CheckCircle2, AlertTriangle, Search, Webhook } from "lucide-react";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const iso = (d) => d.toISOString().slice(0, 10);
@@ -56,6 +56,17 @@ export default function ShopifyIntegration() {
   const disconnect = useMutation({
     mutationFn: async () => (await api.post("/shopify/disconnect")).data,
     onSuccess: () => { toast.success("Disconnected"); qc.invalidateQueries({ queryKey: ["shopify-status"] }); },
+  });
+  const { data: hooks } = useQuery({
+    queryKey: ["shopify-webhooks"],
+    enabled: connected && !scopeError,
+    retry: false,
+    queryFn: async () => (await api.get("/shopify/webhooks")).data,
+  });
+  const registerHooks = useMutation({
+    mutationFn: async () => (await api.post("/shopify/webhooks/register")).data,
+    onSuccess: (d) => { toast.success(`Webhooks registered (${d.registered.length} topics)`); qc.invalidateQueries({ queryKey: ["shopify-webhooks"] }); qc.invalidateQueries({ queryKey: ["shopify-status"] }); },
+    onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)),
   });
 
   const s = data?.summary || {};
@@ -116,6 +127,27 @@ export default function ShopifyIntegration() {
 
       {connected && (
         <>
+          <Card className="p-5 bg-[#141821] border-white/5" data-testid="shopify-webhooks-card">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="text-sm">
+                <p className="font-medium text-slate-200 flex items-center gap-1.5"><Webhook className="h-4 w-4 text-emerald-400" /> Real-time Webhooks</p>
+                <p className="text-slate-500 mt-0.5">Auto-sync on order created, updated, fulfilled, cancelled & refunded — no manual sync needed.</p>
+                {hooks?.webhooks?.length ? (
+                  <div className="flex flex-wrap gap-1.5 mt-2" data-testid="shopify-webhook-topics">
+                    {hooks.webhooks.map((w) => (
+                      <Badge key={w.id} variant="outline" className="bg-emerald-500/10 text-emerald-300 border-emerald-500/20">{w.topic}</Badge>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-slate-500 mt-1 text-xs">{status?.webhooks_registered ? "Registered" : "Not registered yet"}</p>
+                )}
+              </div>
+              <Button onClick={() => registerHooks.mutate()} disabled={registerHooks.isPending || scopeError} variant="outline" className="border-white/10" data-testid="shopify-register-webhooks">
+                {registerHooks.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Webhook className="h-4 w-4 mr-2" />} {hooks?.webhooks?.length ? "Re-register" : "Register Webhooks"}
+              </Button>
+            </div>
+          </Card>
+
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             {[["Total Orders", s.total_orders], ["Paid Orders", s.paid_orders], ["Cancelled", s.cancelled_orders], ["Refunded", s.refunded_orders], ["Total Sales", inr(s.total_sales)], ["Refund Amount", inr(s.refund_amount)]].map(([l, v]) => (
               <Card key={l} className="p-4 bg-[#141821] border-white/5"><p className="text-[11px] uppercase tracking-wide text-slate-500">{l}</p><p className="mt-1.5 text-lg font-semibold tabular-nums">{v ?? 0}</p></Card>
