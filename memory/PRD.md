@@ -38,6 +38,17 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Google Sheets → Expenses sync (secure OAuth): 3-legged OAuth (encrypted tokens), sheet config, historical + incremental sync, duplicate protection (partial unique index on source_system+external_id), edited-row detection (row_hash), soft-delete of removed rows, sync logs, Integrations UI panel. Live connection requires GOOGLE_CLIENT_ID/SECRET env.
 - Tested: 35/35 backend + full frontend E2E; Sheets reconciliation logic unit-verified
 
+## Expense Tracker rebuild (2026-08) — Google Sheets removed
+- Removed ALL Google Sheets/OAuth expense functionality (backend module, routers, env vars, frontend page, nav) per user request.
+- Built a native AI-powered Expense Tracker (default view):
+  - Two sources: company_account and partner_personal (paid_by Hamza/Abdullah, extensible via /api/partners).
+  - AI auto-categorisation of descriptions into a fixed canonical category set (Emergent universal key, OpenAI gpt-5.4/gpt-5.4-mini) with deterministic keyword fallback; user can override category inline.
+  - Excel/CSV import for both the company sheet (item text in Category col, Excel serial dates) and the two-partner sheet (per-partner ₹ columns → one record per partner column); AI re-normalises messy labels on import.
+  - Stats: dashboard cards, category breakdown + chart, partner-contribution tracking with difference message (company money excluded), recurring detection, potential-duplicate flags.
+  - AI Analysis report + AI Q&A chat grounded only in real data. Filters: source/partner + date ranges + search. Editable/deletable persistent table.
+- Data model: expenses{date,description,amount,category,subcategory,source_type,paid_by,notes,ai_category,ai_confidence,expense_type,created_at,updated_at}; partners{name}.
+- Tested: 24/24 backend + full frontend E2E, 100%. Sample files at /app/sample_data/.
+
 ## Personas
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 

@@ -1,0 +1,29 @@
+{
+  "summary": "Full end-to-end test of the new native AI Expense Tracker (Google Sheets removed). Wrote 24 pytest cases in /app/backend/tests/test_expenses.py — all 24 PASS. Verified: (1) /api/sheets/status, /api/oauth/sheets/login, /api/oauth/sheets/callback all return 404 (fully removed); (2) /api/expenses/categories returns canonical list; (3) /api/partners lists seeded Hamza & Abdullah, POST /api/partners adds new partner; (4) AI categorisation is correct across 5 varied descriptions (Meta ads→Marketing, Shiprocket→Shipping, 120 piece stock→Inventory, Gemini Pro→Software, Petrol→Travel & Fuel); (5) create partner expense assigns paid_by correctly; (6) manual category override via PUT persists; (7) /api/expenses/stats returns cards {total,this_month,company,partner,marketing,inventory,shipping}, partner_contributions with difference + message, category_breakdown using canonical names only, recurring and duplicates arrays; (8) company-account expenses do NOT count towards partner_contributions; (9) source/partner filters work on list endpoint; (10) POST /api/expenses/import handles BOTH partner_expenses.xlsx (file_type=partner, splits Hamza/Abdullah rows) and company_expenses.xlsx (file_type=company); (11) POST /api/expenses/analyze returns non-empty AI report; (12) POST /api/expenses/chat answers 'shipping spend' and 'Hamza & Abdullah invest' questions using real DB. Frontend E2E via Playwright confirmed: login OK, expenses-panel loads by default (nav-expenses), no 'Google Sheets' text anywhere in UI, all 7 KPI cards render correct INR values, partner-message displays 'Hamza has contributed ₹17,440 more than Abdullah.', recurring-section + duplicates-section present, filters render, Add Expense dialog works (added UITEST row visible in table, 227 rows total), AI chat returned an ₹-cited answer, data persists after page reload, delete-<id> button removes the row with a 'Expense deleted' toast.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "ExpenseTracker Add/Import/Analysis dialogs", "issues": ["React a11y warning: Missing Description or aria-describedby for DialogContent (non-blocking)"]},
+      {"screen": "Category pie chart", "issues": ["Recharts warning: width(-1)/height(-1) on initial render — ResponsiveContainer parent has 0 height briefly. Cosmetic, chart renders after data loads."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_expenses.py", "/app/test_reports/pytest/expenses_results.xml"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "expenses.py _build_context calls expense_stats(..., user={'id':'sys'}) which works because get_current_user isn't actually invoked when calling the coroutine directly — fragile if the function signature changes; consider factoring the pure aggregation into a helper that doesn't Depend on user.",
+    "Import endpoint appends duplicates on every re-import (no dedupe key). Acceptable per task note but could be gated behind a 'replace/append' flag.",
+    "Recurring/duplicate detection uses full raw description lowercased; identical items with slight variations ('Facebook Ads', 'facebook ads recharge') will not group. Fine for MVP.",
+    "ExpenseTracker.jsx is 461 lines — approaching the 700-line guideline limit; consider extracting Add/Import/Analysis dialogs into subcomponents when it grows further.",
+    "seed_expenses_data skips seeding once any expenses exist (good idempotency)."
+  ],
+  "updated_files": ["/app/backend/tests/test_expenses.py"],
+  "success_rate": {"backend": "100% (24/24)", "frontend": "100% (all critical flows verified)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026",
+  "seed_data_creation": "Tests create TEST_ prefixed rows and clean them up at end; test_add_partner creates one TEST_Partner_<ts> row (not cleaned — partners endpoint has no delete). Import tests add real rows from sample_data files (~25 partner + ~84 company each run) — acceptable per task note.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend tests live in /app/backend/tests/test_expenses.py; run with `pytest backend/tests/test_expenses.py -v -n 0`. Old /app/backend/tests/backend_test.py still references Google Sheets endpoints and generic /api/expenses via the old ENTITIES list — those tests are stale and will fail if run against the new codebase (expenses removed from ENTITIES, sheets endpoints deleted). Consider removing/refactoring backend_test.py in a future iteration. Emergent LLM key working; AI calls take ~5-10s each.",
+  "rca of the issue": "N/A — no bugs to RCA. Feature works as spec'd."
+}

@@ -128,20 +128,6 @@ export const ENTITY_GROUPS = [
           { k: "purchase_value", l: "Attr. rev", money: true },
         ],
       },
-      {
-        key: "expenses",
-        label: "Expenses",
-        endpoint: "expenses",
-        columns: [
-          { k: "category", l: "Category", badge: true },
-          { k: "description", l: "Description" },
-          { k: "vendor", l: "Vendor" },
-          { k: "amount", l: "Amount", money: true },
-          { k: "expense_date", l: "Date" },
-          { k: "source_system", l: "Source", badge: true },
-          { k: "is_deleted", l: "Removed", bool: true },
-        ],
-      },
     ],
   },
   {

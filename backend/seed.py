@@ -211,20 +211,6 @@ async def seed_sample_data():
         if date in daily:
             daily[date]["ad_spend"] = spend
 
-    # ---- expenses ---- #
-    expenses = [
-        {"category": "salary", "description": "Ops team payroll", "amount": 45000.0,
-         "expense_date": "2026-06-01", "is_recurring": True, "recurrence": "monthly", "vendor": "Payroll"},
-        {"category": "software", "description": "Shopify + apps subscription", "amount": 6500.0,
-         "expense_date": "2026-06-01", "is_recurring": True, "recurrence": "monthly", "vendor": "Shopify"},
-        {"category": "packaging", "description": "Boxes & mailers", "amount": 3200.0,
-         "expense_date": "2026-06-02", "is_recurring": False, "recurrence": None, "vendor": "PackMart"},
-    ]
-    for e in expenses:
-        e.update({"source_system": "manual", "external_id": None, "created_by": "system",
-                  "created_at": now_iso()})
-        await db.expenses.insert_one(e)
-
     # ---- settlements ---- #
     razorpay_payments = await db.payments.find({"source_system": "razorpay"}).to_list(100)
     if razorpay_payments:

@@ -14,7 +14,9 @@ from database import db
 from auth import auth_router, get_current_user, seed_admin
 from crud import all_crud_routers, ENTITIES
 from seed import seed_sample_data
-from google_sheets import oauth_router, sheets_router, ensure_indexes
+from expenses import (
+    expenses_router, partners_router, ensure_expense_indexes, seed_expenses_data,
+)
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -54,8 +56,8 @@ async def stats_overview(user=Depends(get_current_user)):
 app.include_router(auth_router, prefix="/api")
 for r in all_crud_routers():
     api_router.include_router(r)
-api_router.include_router(oauth_router)
-api_router.include_router(sheets_router)
+api_router.include_router(expenses_router)
+api_router.include_router(partners_router)
 app.include_router(api_router)
 
 app.add_middleware(
@@ -82,9 +84,10 @@ async def startup():
         await db[collection].create_index("source_system")
     await db.orders.create_index("external_id")
     await db.daily_summaries.create_index("date", unique=True)
-    await ensure_indexes()
+    await ensure_expense_indexes()
     await seed_admin()
     await seed_sample_data()
+    await seed_expenses_data()
     logger.info("Startup complete: indexes, admin and sample data ready.")
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
@@ -9,10 +9,9 @@ import { Button } from "@/components/ui/button";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import SheetsSync from "@/pages/SheetsSync";
-import { toast } from "sonner";
+import ExpenseTracker from "@/pages/ExpenseTracker";
 import {
-  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert,
+  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet,
 } from "lucide-react";
 
 const inr = (n) =>
@@ -174,28 +173,17 @@ function EntityTable({ entity }) {
 
 export default function Dashboard() {
   const { user, logout } = useAuth();
-  const [active, setActive] = useState("overview");
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const s = params.get("sheets");
-    if (s) {
-      setActive("sheets");
-      if (s === "connected") toast.success("Google account connected");
-      else if (s === "scope_error")
-        toast.error("Missing Sheets permission — re-connect and allow spreadsheet access.");
-      else
-        toast.error(
-          "Google connection failed. Ensure your OAuth app Audience is External and your account is an approved Test user."
-        );
-      window.history.replaceState({}, "", window.location.pathname);
-    }
-  }, []);
+  const [active, setActive] = useState("expenses");
 
   const activeEntity = useMemo(
     () => ALL_ENTITIES.find((e) => e.key === active),
     [active]
   );
+
+  const title =
+    active === "overview" ? "Overview"
+    : active === "expenses" ? "Expenses"
+    : activeEntity?.label;
 
   return (
     <div className="min-h-screen bg-[#0d0f14] text-slate-100 flex">
@@ -205,21 +193,34 @@ export default function Dashboard() {
           <div className="h-8 w-8 rounded-lg bg-amber-400 text-black grid place-items-center">
             <Gem className="h-4 w-4" />
           </div>
-          <span className="font-semibold tracking-tight">ShineClub BI</span>
+          <span className="font-semibold tracking-tight">ShineClub Metrics</span>
         </div>
 
         <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-6">
-          <button
-            data-testid="nav-overview"
-            onClick={() => setActive("overview")}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
-              active === "overview"
-                ? "bg-amber-400/10 text-amber-300"
-                : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
-            }`}
-          >
-            <LayoutDashboard className="h-4 w-4" /> Overview
-          </button>
+          <div className="space-y-0.5">
+            <button
+              data-testid="nav-expenses"
+              onClick={() => setActive("expenses")}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "expenses"
+                  ? "bg-amber-400/10 text-amber-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              <Wallet className="h-4 w-4" /> Expenses
+            </button>
+            <button
+              data-testid="nav-overview"
+              onClick={() => setActive("overview")}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "overview"
+                  ? "bg-amber-400/10 text-amber-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              <LayoutDashboard className="h-4 w-4" /> BI Overview
+            </button>
+          </div>
 
           {ENTITY_GROUPS.map((g) => (
             <div key={g.group}>
@@ -244,23 +245,6 @@ export default function Dashboard() {
               </div>
             </div>
           ))}
-
-          <div>
-            <p className="px-3 mb-1.5 text-[11px] uppercase tracking-wider text-slate-600">
-              Integrations
-            </p>
-            <button
-              data-testid="nav-sheets"
-              onClick={() => setActive("sheets")}
-              className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${
-                active === "sheets"
-                  ? "bg-emerald-400/10 text-emerald-300"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
-              }`}
-            >
-              Google Sheets
-            </button>
-          </div>
         </nav>
       </aside>
 
@@ -268,14 +252,8 @@ export default function Dashboard() {
       <div className="flex-1 flex flex-col min-w-0">
         <header className="h-16 border-b border-white/5 flex items-center justify-between px-8">
           <div>
-            <p className="text-xs text-slate-500">Internal BI &amp; Profitability</p>
-            <p className="text-sm font-medium">
-              {active === "overview"
-                ? "Overview"
-                : active === "sheets"
-                ? "Google Sheets"
-                : activeEntity?.label}
-            </p>
+            <p className="text-xs text-slate-500">ShineClub Metrics</p>
+            <p className="text-sm font-medium">{title}</p>
           </div>
           <div className="flex items-center gap-4">
             <span className="text-sm text-slate-400" data-testid="current-user">
@@ -294,10 +272,10 @@ export default function Dashboard() {
         </header>
 
         <main className="flex-1 overflow-y-auto p-8">
-          {active === "overview" ? (
+          {active === "expenses" ? (
+            <ExpenseTracker />
+          ) : active === "overview" ? (
             <Overview onOpen={setActive} />
-          ) : active === "sheets" ? (
-            <SheetsSync />
           ) : (
             activeEntity && <EntityTable entity={activeEntity} />
           )}
