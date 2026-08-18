@@ -10,8 +10,9 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import ExpenseTracker from "@/pages/ExpenseTracker";
+import BusinessDashboard from "@/pages/BusinessDashboard";
 import {
-  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet,
+  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3,
 } from "lucide-react";
 
 const inr = (n) =>
@@ -173,7 +174,7 @@ function EntityTable({ entity }) {
 
 export default function Dashboard() {
   const { user, logout } = useAuth();
-  const [active, setActive] = useState("expenses");
+  const [active, setActive] = useState("dashboard");
 
   const activeEntity = useMemo(
     () => ALL_ENTITIES.find((e) => e.key === active),
@@ -182,6 +183,7 @@ export default function Dashboard() {
 
   const title =
     active === "overview" ? "Overview"
+    : active === "dashboard" ? "Business Dashboard"
     : active === "expenses" ? "Expenses"
     : activeEntity?.label;
 
@@ -198,6 +200,17 @@ export default function Dashboard() {
 
         <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-6">
           <div className="space-y-0.5">
+            <button
+              data-testid="nav-dashboard"
+              onClick={() => setActive("dashboard")}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "dashboard"
+                  ? "bg-amber-400/10 text-amber-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              <BarChart3 className="h-4 w-4" /> Dashboard
+            </button>
             <button
               data-testid="nav-expenses"
               onClick={() => setActive("expenses")}
@@ -274,6 +287,8 @@ export default function Dashboard() {
         <main className="flex-1 overflow-y-auto p-8">
           {active === "expenses" ? (
             <ExpenseTracker />
+          ) : active === "dashboard" ? (
+            <BusinessDashboard />
           ) : active === "overview" ? (
             <Overview onOpen={setActive} />
           ) : (

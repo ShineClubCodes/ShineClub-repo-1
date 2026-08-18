@@ -1,0 +1,29 @@
+{
+  "summary": "Tested ShineClub Business Dashboard MOCK backend + full frontend UI. Backend 7/7 pytest passed: auth-required 401, response shape (kpis/series/tables/mock), 15 KPI keys, net_profit formula, deterministic repeat calls, default range, single-day, swapped dates. Frontend: login OK, Dashboard is default nav, KPI grid + all 15 kpi-* cards, all 6 chart-* charts, all 4 table-* tables render. Range buttons (today/yesterday/last_7/this_month/last_month) each refetch and update revenue KPI. range-custom reveals custom-start/end inputs which drive the query (e.g. 2026-01-01..2026-01-10 -> revenue ₹4,00,186). Regression: nav-expenses loads ExpenseTracker, nav-dashboard returns to BusinessDashboard.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "BusinessDashboard charts", "issues": ["Non-blocking recharts console warning: 'The width(-1) and height(-1) of chart should be greater than 0' logged on every mount/re-render for each of the 6 charts. Charts render correctly after initial layout; noise only. Could be silenced by wrapping in a min-h container or waiting until parent mounts. Cosmetic."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_dashboard.py",
+    "/app/test_reports/pytest/dashboard_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "dashboard.py: net_profit uses summed daily profit which equals revenue-ad_spend-product_cost-shipping_cost-other_expenses (verified). Good.",
+    "GET /api/dashboard swaps start/end if reversed and caps range at 400 days - defensive and safe.",
+    "Recharts ResponsiveContainer emits width(-1)/height(-1) warnings on mount; consider setting minWidth/minHeight on the h-52 container or gating render until visible to remove console noise.",
+    "MOCK data is deterministic via md5(date) seeding — correctly reproducible."
+  ],
+  "updated_files": ["/app/backend/tests/test_dashboard.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (admin)",
+  "seed_data_creation": "None (MOCK dashboard is deterministic; no DB writes).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Dashboard is MOCK-only by design (mock:true in response). Do not treat this as a missing integration. Test file: /app/backend/tests/test_dashboard.py. Login uses httpOnly cookies via /api/auth/login. Frontend default view is nav-dashboard rendering BusinessDashboard."
+}

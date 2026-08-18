@@ -59,6 +59,15 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Sync-log lifecycle helpers start_sync/finish_sync; SyncLog gained records_processed + errors[]. 
 - Tested: /app/backend/tests/test_db_layer.py — 7/7 pass (create, idempotent upsert, unique-index enforcement, cross-source allowed, CRUD, IST conversion, sync-log lifecycle). No integrations/dashboard/AI added.
 
+## Business Dashboard v1 (2026-08) — mock data
+- New default "Dashboard" view (`BusinessDashboard.jsx`) backed by `/api/dashboard` (mock service `dashboard.py`).
+- Executive overview: 15 KPIs (revenue, orders, delivered, cancelled, rto, ad_spend, product_cost, shipping_cost, other_expenses, net_profit, profit_per_order, cpa, roas, rto_pct, cancellation_pct).
+- Time controls: today, yesterday, last 7 days, this month, last month, custom range.
+- Charts (recharts): revenue/orders/ad_spend/profit/cpa/rto_rate by day.
+- Tables: orders, products, campaign performance, expenses.
+- MOCK-only, deterministic (md5(date) seed); response includes mock:true. Architecture seam: swap `_day_metrics`/table builders in dashboard.py for real Mongo aggregations later without changing endpoint or UI. No AI, no external APIs.
+- Tested: backend 7/7 + full frontend E2E, 100%.
+
 ## Personas
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 
