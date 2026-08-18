@@ -18,7 +18,7 @@ from expenses import (
 )
 from db_layer import ensure_external_indexes
 from dashboard import dashboard_router
-from shiprocket_integration import shiprocket_router
+from shiprocket_integration import shiprocket_router, webhook_router
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -62,6 +62,7 @@ api_router.include_router(expenses_router)
 api_router.include_router(partners_router)
 api_router.include_router(dashboard_router)
 api_router.include_router(shiprocket_router)
+api_router.include_router(webhook_router)
 app.include_router(api_router)
 
 app.add_middleware(

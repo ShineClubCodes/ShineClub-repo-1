@@ -25,6 +25,9 @@ import db_layer
 
 logger = logging.getLogger(__name__)
 shiprocket_router = APIRouter(prefix="/shiprocket", tags=["shiprocket"])
+# Public webhook lives on a NEUTRAL path: Shiprocket forbids the words
+# "shiprocket"/"sr"/"kartrocket"/"kr" in the callback URL.
+webhook_router = APIRouter(prefix="/hooks", tags=["hooks"])
 
 BASE = "https://apiv2.shiprocket.in/v1/external"
 CONFIG_ID = "singleton"
@@ -225,7 +228,7 @@ async def status(user=Depends(get_current_user)):
         "api_user": cfg.get("api_user"),
         "last_synced_at": cfg.get("last_synced_at"),
         "last_synced_at_ist": db_layer.to_ist(cfg.get("last_synced_at")) if cfg.get("last_synced_at") else None,
-        "webhook_url": f"{base}/api/shiprocket/webhook",
+        "webhook_url": f"{base}/api/hooks/fulfilment",
         "webhook_token": cfg.get("webhook_token"),
         "sync": cfg.get("sync") or {"running": False},
     }
@@ -411,7 +414,7 @@ async def list_orders(status_filter: str = "all", search: str = None,
 # --------------------------------------------------------------------------- #
 # webhook (public) — x-api-key verified; NO PII stored
 # --------------------------------------------------------------------------- #
-@shiprocket_router.post("/webhook")
+@webhook_router.post("/fulfilment")
 async def webhook(request: Request):
     cfg = await _get_config()
     if not cfg:
