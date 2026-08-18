@@ -13,8 +13,9 @@ import ExpenseTracker from "@/pages/ExpenseTracker";
 import BusinessDashboard from "@/pages/BusinessDashboard";
 import ShiprocketIntegration from "@/pages/ShiprocketIntegration";
 import MetaAds from "@/pages/MetaAds";
+import FinancialDashboard from "@/pages/FinancialDashboard";
 import {
-  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook,
+  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator,
 } from "lucide-react";
 
 const inr = (n) =>
@@ -188,6 +189,7 @@ export default function Dashboard() {
     : active === "expenses" ? "Expenses"
     : active === "shiprocket" ? "Shiprocket"
     : active === "meta" ? "Meta Ads"
+    : active === "finance" ? "Financials"
     : activeEntity?.label;
 
   return (
@@ -246,6 +248,17 @@ export default function Dashboard() {
               }`}
             >
               <Facebook className="h-4 w-4" /> Meta Ads
+            </button>
+            <button
+              data-testid="nav-finance"
+              onClick={() => setActive("finance")}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "finance"
+                  ? "bg-amber-400/10 text-amber-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              <Calculator className="h-4 w-4" /> Financials
             </button>
             <button
               data-testid="nav-overview"
@@ -316,6 +329,8 @@ export default function Dashboard() {
             <ShiprocketIntegration />
           ) : active === "meta" ? (
             <MetaAds />
+          ) : active === "finance" ? (
+            <FinancialDashboard />
           ) : active === "dashboard" ? (
             <BusinessDashboard />
           ) : active === "overview" ? (

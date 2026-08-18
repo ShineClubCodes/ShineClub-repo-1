@@ -1,0 +1,393 @@
+"""ShineClub Financial Calculation Engine (Phase 8).
+
+Sources ONLY: Shiprocket (operational/commerce), Meta Ads (advertising),
+internal financial inputs (COGS, gateway fees, other operating expenses).
+NO Shopify. NO Razorpay. No invented values — missing data is flagged, never
+silently zeroed in a way that inflates profit. Every configurable calculation
+returns its active definition/basis.
+"""
+import os
+from datetime import date, datetime, timedelta, timezone
+from collections import defaultdict
+
+from fastapi import APIRouter, Depends, HTTPException, Body
+
+from database import db, now_iso
+from auth import get_current_user
+from shiprocket_integration import RTO_STATUSES
+
+finance_router = APIRouter(prefix="/finance", tags=["finance"])
+SETTINGS_ID = "singleton"
+
+DEFAULT_SETTINGS = {
+    "_id": SETTINGS_ID,
+    "deduct_discounts": True,          # Net Sales = Gross - real Shiprocket discounts
+    "date_basis": "order_date",        # order_date | delivery_date | rto_date
+    "cpa_denominator": "orders",       # orders | delivered | meta_purchases
+    "aov_denominator": "orders",       # orders | delivered
+    "order_basis": "orders",           # profit-per-order denominator: orders | delivered
+    "roas_revenue_basis": "net_sales", # net_sales | gross
+    "mer_revenue_basis": "net_sales",  # net_sales | gross
+    "historical_cpa_benchmark": 250,   # DISPLAY ONLY — never used in live calc
+}
+
+DATE_FIELDS = {"order_date": "order_date", "delivery_date": "delivered_date", "rto_date": "rto_received_date"}
+DATE_LABELS = {"order_date": "Order Date", "delivery_date": "Delivery Date", "rto_date": "RTO Date"}
+
+
+# --------------------------------------------------------------------------- #
+# PURE CALCULATOR (deterministic — unit-tested)
+# --------------------------------------------------------------------------- #
+def compute_contribution(net_sales, cogs, forward_shipping, rto_shipping, ad_spend, gateway_fees):
+    """Contribution Profit = Net Sales − COGS − Forward − RTO − Advertising − Gateway Fees."""
+    return round(net_sales - cogs - forward_shipping - rto_shipping - ad_spend - gateway_fees, 2)
+
+
+def compute_net_profit(contribution, other_expenses):
+    """Net Profit = Contribution Profit − Other Operating Expenses."""
+    return round(contribution - other_expenses, 2)
+
+
+def compute_cpa(ad_spend, denominator):
+    return round(ad_spend / denominator, 2) if denominator else None
+
+
+def compute_aov(net_sales, denominator):
+    return round(net_sales / denominator, 2) if denominator else None
+
+
+def compute_roas(revenue, ad_spend):
+    return round(revenue / ad_spend, 2) if ad_spend else None
+
+
+def compute_rto_pct(rto, orders):
+    return round(rto / orders * 100, 2) if orders else 0.0
+
+
+# --------------------------------------------------------------------------- #
+async def get_settings():
+    s = await db.financial_settings.find_one({"_id": SETTINGS_ID})
+    if not s:
+        await db.financial_settings.insert_one({**DEFAULT_SETTINGS})
+        return {**DEFAULT_SETTINGS}
+    return {**DEFAULT_SETTINGS, **s}
+
+
+@finance_router.get("/settings")
+async def read_settings(user=Depends(get_current_user)):
+    return await get_settings()
+
+
+@finance_router.post("/settings")
+async def update_settings(payload: dict = Body(...), user=Depends(get_current_user)):
+    allowed = {k for k in DEFAULT_SETTINGS if k != "_id"}
+    upd = {k: v for k, v in payload.items() if k in allowed}
+    await db.financial_settings.update_one({"_id": SETTINGS_ID}, {"$set": {**upd, "updated_at": now_iso()}}, upsert=True)
+    return await get_settings()
+
+
+# ---- COGS (SKU-level internal input) ----
+@finance_router.get("/cogs")
+async def list_cogs(user=Depends(get_current_user)):
+    rows = await db.cogs_config.find({}, {"_id": 0}).sort("sku", 1).to_list(5000)
+    return rows
+
+
+@finance_router.post("/cogs")
+async def upsert_cogs(payload: dict = Body(...), user=Depends(get_current_user)):
+    sku = str(payload.get("sku") or "").strip()
+    if not sku:
+        raise HTTPException(status_code=400, detail="sku is required")
+    doc = {"sku": sku, "product_name": payload.get("product_name"),
+           "unit_cogs": float(payload.get("unit_cogs") or 0),
+           "effective_date": payload.get("effective_date") or date.today().isoformat(),
+           "updated_at": now_iso()}
+    await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
+    return doc
+
+
+@finance_router.delete("/cogs/{sku}")
+async def delete_cogs(sku: str, user=Depends(get_current_user)):
+    await db.cogs_config.delete_one({"sku": sku})
+    return {"ok": True}
+
+
+# ---- Payment Gateway Fees (internal input — NOT Razorpay) ----
+@finance_router.get("/gateway-fees")
+async def list_fees(user=Depends(get_current_user)):
+    rows = await db.gateway_fees.find({}).sort("date", -1).to_list(5000)
+    for r in rows:
+        r["id"] = str(r.pop("_id"))
+    return rows
+
+
+@finance_router.post("/gateway-fees")
+async def add_fee(payload: dict = Body(...), user=Depends(get_current_user)):
+    doc = {"amount": float(payload.get("amount") or 0), "date": payload.get("date") or date.today().isoformat(),
+           "method": payload.get("method"), "description": payload.get("description"),
+           "reference": payload.get("reference"), "created_at": now_iso()}
+    r = await db.gateway_fees.insert_one(doc)
+    doc.pop("_id", None)
+    return {"id": str(r.inserted_id), **doc}
+
+
+@finance_router.delete("/gateway-fees/{fee_id}")
+async def delete_fee(fee_id: str, user=Depends(get_current_user)):
+    from bson import ObjectId
+    await db.gateway_fees.delete_one({"_id": ObjectId(fee_id)})
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- #
+async def _cogs_map():
+    rows = await db.cogs_config.find({}, {"_id": 0}).to_list(5000)
+    return {str(r["sku"]): r["unit_cogs"] for r in rows}
+
+
+@finance_router.get("/report")
+async def report(start: str = None, end: str = None, date_basis: str = None, user=Depends(get_current_user)):
+    s = await get_settings()
+    basis = date_basis or s["date_basis"]
+    if basis not in DATE_FIELDS:
+        basis = "order_date"
+    field = DATE_FIELDS[basis]
+    today = date.today()
+    e = date.fromisoformat(end) if end else today
+    st = date.fromisoformat(start) if start else (e - timedelta(days=364))
+    lo, hi = st.isoformat(), (e + timedelta(days=1)).isoformat()
+
+    orders = await db.orders.find(
+        {"source_system": "shiprocket", field: {"$gte": lo, "$lt": hi}},
+        {"raw_payload": 0}).to_list(200000)
+
+    cogs_map = await _cogs_map()
+    warnings = []
+
+    n_orders = len(orders)
+    quantity = sum(int(o.get("quantity") or 0) for o in orders)
+    gross = round(sum(o.get("payment") or 0 for o in orders), 2)
+    net_sales = round(sum((o.get("net_revenue") if s["deduct_discounts"] else o.get("payment")) or 0 for o in orders), 2)
+    deductions = round(gross - net_sales, 2)
+
+    delivered = cancelled = rto = 0
+    pay_received = pay_pending = cod_received = cod_pending = prepaid = 0.0
+    cogs_total = 0.0
+    cogs_missing_skus = set()
+    cogs_missing_orders = 0
+    cogs_missing_revenue = 0.0
+    forward = rto_ship = 0.0
+    fwd_missing = 0
+
+    for o in orders:
+        ns = o.get("normalized_status") or "Other"
+        pay = o.get("payment") or 0
+        is_rto = ns in RTO_STATUSES
+        if ns == "Delivered":
+            delivered += 1
+        elif ns == "Cancelled":
+            cancelled += 1
+        if is_rto:
+            rto += 1
+        # payments (Shiprocket-available only)
+        if o.get("is_cod"):
+            if ns == "Delivered":
+                pay_received += pay; cod_received += pay
+            elif ns not in ("Cancelled", "Returned") and not is_rto:
+                pay_pending += pay; cod_pending += pay
+        else:
+            if ns not in ("Cancelled", "Returned"):
+                pay_received += pay; prepaid += pay
+        # COGS per item
+        order_missing = False
+        for it in (o.get("items") or []):
+            qty = int(it.get("quantity") or 0)
+            sku = str(it.get("sku") or "")
+            uc = cogs_map.get(sku)
+            if uc is None:
+                uc = cogs_map.get(str(it.get("name") or ""))
+            if uc is None:
+                order_missing = True
+                cogs_missing_skus.add(sku or it.get("name") or "?")
+            else:
+                cogs_total += uc * qty
+        if order_missing:
+            cogs_missing_orders += 1
+            cogs_missing_revenue += (o.get("net_revenue") or 0)
+        # shipping (actual, order-enriched from /shipments)
+        ff = o.get("forward_freight")
+        rf = o.get("rto_freight")
+        if ff is not None:
+            forward += ff
+        else:
+            fwd_missing += 1
+        if rf is not None:
+            rto_ship += rf
+
+    forward = round(forward, 2); rto_ship = round(rto_ship, 2)
+    cogs_total = round(cogs_total, 2)
+    total_shipping = round(forward + rto_ship, 2)
+
+    # Advertising — Meta (base spend by ad date) + configurable tax => Total Ad Cost
+    meta_cfg = await db.meta_config.find_one({"_id": "singleton"})
+    tax_rate = (meta_cfg or {}).get("tax_rate", 18.0)
+    ins = await db.meta_insights.find(
+        {"source_system": "meta_ads", "date": {"$gte": lo, "$lte": e.isoformat()}}, {"_id": 0}).to_list(200000)
+    base_ad_spend = round(sum(x.get("spend") or 0 for x in ins), 2)
+    ad_tax = round(base_ad_spend * tax_rate / 100, 2)
+    total_ad_cost = round(base_ad_spend + ad_tax, 2)
+    meta_purchases = sum(int(x.get("purchases") or 0) for x in ins)
+    meta_purchase_value = round(sum(x.get("purchase_value") or 0 for x in ins), 2)
+    meta_reported_roas = compute_roas(meta_purchase_value, base_ad_spend)
+    if not ins:
+        warnings.append({"type": "missing_meta_spend", "message": "No Meta ad-spend data in this period."})
+
+    # Gateway fees (internal; NOT Razorpay)
+    fee_rows = await db.gateway_fees.find({"date": {"$gte": lo, "$lte": e.isoformat()}}, {"_id": 0}).to_list(5000)
+    gateway_configured = await db.gateway_fees.count_documents({}) > 0
+    gateway_fees = round(sum(f.get("amount") or 0 for f in fee_rows), 2)
+    if not gateway_configured:
+        warnings.append({"type": "gateway_fees_not_configured",
+                         "message": "Payment Gateway Fees: Not configured — excluded from profit (treated as ₹0; configure to include)."})
+
+    # Other operating expenses (internal — existing expenses collection)
+    exp_rows = await db.expenses.find({"date": {"$gte": lo, "$lte": e.isoformat()}}, {"_id": 0}).to_list(20000)
+    other_expenses = round(sum(x.get("amount") or 0 for x in exp_rows), 2)
+    if not exp_rows:
+        warnings.append({"type": "no_operating_expenses", "message": "No operating expenses entered for this period."})
+
+    # data-quality flags
+    if cogs_missing_orders:
+        warnings.append({"type": "missing_cogs",
+                         "message": f"COGS missing for {cogs_missing_orders} order(s) / {len(cogs_missing_skus)} SKU(s); "
+                                    f"₹{round(cogs_missing_revenue,2)} net sales affected. COGS shown is PARTIAL.",
+                         "affected_orders": cogs_missing_orders,
+                         "affected_revenue": round(cogs_missing_revenue, 2),
+                         "skus": sorted(cogs_missing_skus)[:50]})
+    if fwd_missing:
+        warnings.append({"type": "missing_shipping",
+                         "message": f"{fwd_missing} order(s) have no actual Shiprocket forward-freight yet (e.g. new/unshipped)."})
+
+    # P&L
+    ad_spend_for_pl = total_ad_cost      # Phase-7 rule: Total Ad Cost used in profit math
+    contribution = compute_contribution(net_sales, cogs_total, forward, rto_ship, ad_spend_for_pl, gateway_fees)
+    net_profit = compute_net_profit(contribution, other_expenses)
+
+    # denominators
+    denoms = {"orders": n_orders, "delivered": delivered, "meta_purchases": meta_purchases}
+    cpa_den = denoms.get(s["cpa_denominator"], n_orders)
+    aov_den = denoms.get(s["aov_denominator"], n_orders)
+    po_den = denoms.get(s["order_basis"], n_orders)
+    roas_rev = net_sales if s["roas_revenue_basis"] == "net_sales" else gross
+    mer_rev = net_sales if s["mer_revenue_basis"] == "net_sales" else gross
+
+    cogs_complete = cogs_missing_orders == 0
+    partial = (not cogs_complete) or (not gateway_configured) or bool(fwd_missing)
+
+    return {
+        "period": {"start": st.isoformat(), "end": e.isoformat()},
+        "date_basis": basis, "date_basis_label": DATE_LABELS[basis],
+        "partial_incomplete": partial,
+        "revenue": {
+            "gross_order_value": {"amount": gross, "source": "Shiprocket", "date_basis": DATE_LABELS[basis],
+                                  "definition": "Σ Shiprocket order total (payment) before configured deductions"},
+            "net_sales": {"amount": net_sales, "source": "Shiprocket", "date_basis": DATE_LABELS[basis],
+                          "definition": "Gross − discounts" if s["deduct_discounts"] else "Gross (no deductions configured)"},
+            "deductions": {"amount": deductions, "definition": "Real Shiprocket discounts" if s["deduct_discounts"] else "None"},
+        },
+        "orders": {"count": n_orders, "quantity": quantity, "delivered": delivered,
+                   "cancelled": cancelled, "rto": rto, "rto_pct": compute_rto_pct(rto, n_orders),
+                   "date_basis": DATE_LABELS[basis]},
+        "payments": {
+            "received": {"amount": round(pay_received, 2), "source": "Shiprocket", "date_basis": "Delivery (COD) / Order (prepaid)"},
+            "pending": {"amount": round(pay_pending, 2), "source": "Shiprocket"},
+            "cod_received": round(cod_received, 2), "cod_pending": round(cod_pending, 2),
+            "prepaid": round(prepaid, 2),
+            "note": "Shiprocket payment info only — NOT Razorpay settlements. Payment received ≠ revenue.",
+        },
+        "cogs": {"amount": cogs_total, "source": "Internal (SKU-level)", "complete": cogs_complete,
+                 "missing_orders": cogs_missing_orders, "missing_skus": sorted(cogs_missing_skus)[:50],
+                 "affected_revenue": round(cogs_missing_revenue, 2),
+                 "definition": "Σ(Unit COGS × Quantity)"},
+        "shipping": {"forward": {"amount": forward, "source": "Shiprocket /shipments", "date_basis": DATE_LABELS[basis]},
+                     "rto": {"amount": rto_ship, "source": "Shiprocket /shipments"},
+                     "total": total_shipping, "definition": "Forward + RTO (no double counting)"},
+        "advertising": {"base_ad_spend": base_ad_spend, "tax_rate": tax_rate, "tax_amount": ad_tax,
+                        "total_ad_cost": total_ad_cost, "source": "Meta Ads", "date_basis": "Meta Ad Spend Date",
+                        "definition": "Total Ad Cost = Base Meta spend + configured tax; used in profit math"},
+        "gateway_fees": {"amount": gateway_fees if gateway_configured else None,
+                         "configured": gateway_configured, "source": "Internal (manual)",
+                         "used_in_pl": gateway_fees, "note": None if gateway_configured else "Not configured"},
+        "other_expenses": {"amount": other_expenses, "source": "Internal (expenses)", "date_basis": "Expense Date"},
+        "metrics": {
+            "cpa": {"value": compute_cpa(base_ad_spend, cpa_den), "basis": f"Meta Spend ÷ {s['cpa_denominator']} ({cpa_den})"},
+            "aov": {"value": compute_aov(net_sales, aov_den), "revenue_basis": "Net Sales",
+                    "order_basis": s["aov_denominator"], "date_basis": DATE_LABELS[basis]},
+            "business_roas": {"value": compute_roas(roas_rev, base_ad_spend),
+                              "revenue_basis": s["roas_revenue_basis"], "date_basis": DATE_LABELS[basis],
+                              "definition": "Shiprocket revenue ÷ Meta ad spend"},
+            "meta_roas": {"value": meta_reported_roas, "definition": "Meta-reported purchase value ÷ Meta spend",
+                          "source": "Meta Ads"},
+            "mer": {"value": compute_roas(mer_rev, base_ad_spend), "revenue_basis": s["mer_revenue_basis"],
+                    "ad_spend_basis": "Meta base spend", "date_basis": DATE_LABELS[basis]},
+            "profit_per_order": {"value": round(net_profit / po_den, 2) if po_den else None, "order_basis": s["order_basis"]},
+            "historical_cpa_benchmark": s["historical_cpa_benchmark"],
+        },
+        "profitability": {
+            "net_sales": net_sales, "cogs": cogs_total, "forward_shipping": forward, "rto_shipping": rto_ship,
+            "advertising": total_ad_cost, "gateway_fees": gateway_fees, "contribution_profit": contribution,
+            "other_expenses": other_expenses, "net_profit": net_profit,
+            "waterfall": [
+                {"label": "Net Sales", "amount": net_sales, "type": "start"},
+                {"label": "COGS", "amount": -cogs_total, "type": "cost"},
+                {"label": "Forward Shipping", "amount": -forward, "type": "cost"},
+                {"label": "RTO Shipping", "amount": -rto_ship, "type": "cost"},
+                {"label": "Advertising (Total Ad Cost)", "amount": -total_ad_cost, "type": "cost"},
+                {"label": "Payment Gateway Fees", "amount": -gateway_fees, "type": "cost"},
+                {"label": "Contribution Profit", "amount": contribution, "type": "subtotal"},
+                {"label": "Other Operating Expenses", "amount": -other_expenses, "type": "cost"},
+                {"label": "Net Profit", "amount": net_profit, "type": "total"},
+            ],
+        },
+        "sources": {"operational": "Shiprocket", "advertising": "Meta Ads",
+                    "internal": "COGS, Gateway Fees, Other Expenses", "excluded": ["Shopify", "Razorpay"]},
+        "warnings": warnings,
+    }
+
+
+@finance_router.get("/reconciliation-orders")
+async def reconciliation_orders(start: str = None, end: str = None, user=Depends(get_current_user)):
+    today = date.today()
+    e = date.fromisoformat(end) if end else today
+    st = date.fromisoformat(start) if start else (e - timedelta(days=364))
+    orders = await db.orders.find(
+        {"source_system": "shiprocket", "order_date": {"$gte": st.isoformat(), "$lt": (e + timedelta(days=1)).isoformat()}},
+        {"raw_payload": 0}).sort("order_date", -1).to_list(50000)
+    rows = []
+    counts = defaultdict(int)
+    for o in orders:
+        ns = o.get("normalized_status") or "Other"
+        is_rto = ns in RTO_STATUSES
+        shipment_matched = bool(o.get("shipment_id")) or bool(o.get("has_actual_charges"))
+        payment_available = o.get("payment") is not None
+        shipping_present = o.get("forward_freight") is not None
+        terminal = ns in ("Delivered", "Cancelled") or is_rto
+        if not shipment_matched:
+            st_status = "unmatched"
+        elif shipment_matched and payment_available and shipping_present and terminal:
+            st_status = "fully_reconciled"
+        else:
+            st_status = "partially_reconciled"
+        counts[st_status] += 1
+        rows.append({
+            "order_id": o.get("external_order_id"), "shiprocket_order_id": o.get("shiprocket_order_id"),
+            "awb": o.get("awb_number"), "shipment_id": o.get("shipment_id"),
+            "payment_status": o.get("payment_status") or ("COD" if o.get("is_cod") else "Prepaid"),
+            "shipment_status": o.get("original_status"), "delivery_status": ns,
+            "rto_status": "RTO" if is_rto else "—",
+            "order_value": o.get("payment") or 0, "payment_received": (o.get("payment") or 0) if ns == "Delivered" else 0,
+            "shipping_cost": o.get("forward_freight"), "rto_cost": o.get("rto_freight"),
+            "reconciliation_status": st_status,
+        })
+    return {"count": len(rows), "summary": dict(counts), "rows": rows[:2000],
+            "note": "Reconciliation uses Shiprocket + shipment + internal data only (no Shopify). "
+                    "'Fully reconciled' requires shipment matched + payment info + shipping cost + a terminal status."}

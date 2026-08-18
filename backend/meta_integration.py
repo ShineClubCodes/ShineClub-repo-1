@@ -104,6 +104,19 @@ async def _set_progress(**f):
 
 
 # --------------------------------------------------------------------------- #
+async def _token_info(token):
+    """Read token expiry via Graph debug_token (best-effort)."""
+    try:
+        app_token = f"{os.environ['META_APP_ID']}|{os.environ['META_APP_SECRET']}"
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.get(f"{BASE}/debug_token", params={"input_token": token, "access_token": app_token})
+        d = (r.json().get("data") or {})
+        exp = d.get("expires_at") or d.get("data_access_expires_at") or 0
+        return int(exp) if exp else 0
+    except Exception:
+        return 0
+
+
 @meta_router.post("/connect")
 async def connect(payload: dict = Body(...), user=Depends(get_current_user)):
     acc = (payload.get("ad_account_id") or "").strip().replace("act_", "")
@@ -111,10 +124,12 @@ async def connect(payload: dict = Body(...), user=Depends(get_current_user)):
     if not (acc.isdigit() and token):
         raise HTTPException(status_code=400, detail="Numeric Ad Account ID and access token are required")
     data = await _graph(f"/act_{acc}", {"fields": "id,account_id,name,currency,timezone_name,account_status"}, token)
+    exp = await _token_info(token)
     await db.meta_config.update_one({"_id": CONFIG_ID}, {"$set": {
         "_id": CONFIG_ID, "ad_account_id": acc, "token_enc": _enc(token),
         "account_name": data.get("name"), "currency": data.get("currency"),
         "timezone": data.get("timezone_name"), "status": "connected",
+        "token_expires_at": exp,
         "tax_rate": (await _get_config() or {}).get("tax_rate", 18.0),
         "connected_at": now_iso(), "updated_at": now_iso(),
     }}, upsert=True)
@@ -127,10 +142,20 @@ async def status(user=Depends(get_current_user)):
     if not cfg:
         return {"status": "not_connected", "tax_rate": 18.0}
     n = await db.meta_insights.count_documents({"source_system": "meta_ads"})
+    exp = cfg.get("token_expires_at") or 0
+    token_days = None
+    token_alert = None
+    if exp:
+        token_days = round((datetime.fromtimestamp(exp, tz=timezone.utc) - datetime.now(timezone.utc)).total_seconds() / 86400, 1)
+        if token_days <= 0:
+            token_alert = "expired"
+        elif token_days <= 7:
+            token_alert = "expiring_soon"
     return {"status": cfg.get("status", "not_connected"), "account_name": cfg.get("account_name"),
             "ad_account_id": cfg.get("ad_account_id"), "currency": cfg.get("currency"),
             "tax_rate": cfg.get("tax_rate", 18.0), "last_synced_at": cfg.get("last_synced_at"),
-            "insight_count": n, "sync": cfg.get("sync") or {"running": False}}
+            "insight_count": n, "sync": cfg.get("sync") or {"running": False},
+            "token_expires_at": exp, "token_days_left": token_days, "token_alert": token_alert}
 
 
 @meta_router.post("/disconnect")

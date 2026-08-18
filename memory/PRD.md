@@ -170,3 +170,14 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Live account: ShineClub India (INR). Base spend ₹1,62,718 · tax 18% ₹29,289 · Total Ad Cost ₹1,92,007 · 8 campaigns/18 adsets/25 ads · CAC ₹514.76 · True ROAS 1.89x.
 - Shiprocket integration + Sync Now UNCHANGED. Tested: backend 14/14 + frontend E2E, 100% (iteration_9.json). Token/secret + PII security verified.
 - PENDING (user said "do not implement until standalone Meta works"): make the main "Sync Now" also refresh Meta Ads together.
+
+## Meta token-expiry alert + Phase 8 Financial Engine (2026-08)
+- Meta token expiry: `/api/meta/status` returns token_expires_at/token_days_left/token_alert (null|expiring_soon(<7d)|expired) via Graph debug_token.
+- `finance.py` (`/api/finance/*`): settings (bases: cpa/aov/order/roas/mer denominators, date_basis, deduct_discounts; historical_cpa_benchmark=250 DISPLAY-ONLY), cogs (SKU CRUD), gateway-fees (manual CRUD — NOT Razorpay), report, reconciliation-orders. Pure calculators unit-tested.
+- Formulas (exact): Contribution = Net Sales − COGS − Forward − RTO − Advertising(Total Ad Cost) − Gateway Fees; Net Profit = Contribution − Other Operating Expenses. CPA = Meta base spend ÷ configurable denom (₹250 never hardcoded). Business ROAS = Shiprocket rev ÷ Meta spend; Meta ROAS = Meta value ÷ Meta spend (kept separate). MER = revenue ÷ Meta spend. AOV = Net Sales ÷ orders. Profit/Order = Net Profit ÷ orders.
+- Sources: Shiprocket (orders/value/payments/shipping/RTO), Meta (ad spend/Total Ad Cost), internal (COGS/gateway/other expenses). Shopify & Razorpay EXCLUDED. Date basis explicit (order/delivery/rto), shown on every metric. Missing data flagged (COGS/gateway/shipping) — never silently zeroed to inflate profit; partial_incomplete flag + warnings.
+- Reconciliation: Shiprocket-based per-order (matched/partially/fully/unmatched); fully requires shipment matched + payment + shipping cost + terminal status. Live: 214 fully, 159 partial, 0 unmatched (373 orders).
+- Frontend Financials page (nav-finance): Dashboard (23 KPIs + waterfall + warnings + period presets + date-basis selector), Reconciliation table, Settings (bases + SKU COGS + gateway fees). Other Operating Expenses = existing Expenses.
+- Live snapshot (all-time, order date): Gross/Net ₹3,63,840 · Orders 373 (176 delivered/34 cancelled/38 RTO 10.19%) · Payments recv ₹1,94,458 / pending ₹1,08,817 · Forward ₹46,381 / RTO ₹2,674 · Total Ad Cost ₹1,92,007 · CPA ₹436 · Biz ROAS 2.24x · Meta ROAS 5.11x · MER 2.24x · COGS ₹0 (PARTIAL, 370 SKUs unconfigured) · Gateway N/A · Other exp ₹2,62,308 · Contribution ₹1,22,778 · Net Profit −₹1,39,530.
+- COGS & gateway_fees start EMPTY (flagged) — user enters real values. No invented data.
+- Tested: 10/10 finance unit tests + 18 API integration tests + 14 frontend E2E = 100% (iteration_10.json). Regression: Shiprocket + Meta intact. One bug fixed (gateway-fees POST ObjectId serialization).

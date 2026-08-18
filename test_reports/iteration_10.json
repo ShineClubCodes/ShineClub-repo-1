@@ -1,0 +1,34 @@
+{
+  "summary": "Phase 8 Financial Engine E2E validation. All 10 pure-calculator unit tests pass; 18 live API integration tests pass; 14/14 frontend UI checks pass. All expected KPI values verified against live data (orders=373, delivered=176, cancelled=34, rto=38 @10.19%, gross/net_sales≈363840, payments received≈194458 & pending≈108817, forward≈46381 & rto_ship≈2674, base_ad_spend≈162718 & total_ad_cost≈192007, Business ROAS=2.24x, Meta ROAS=5.11x — DISTINCT, CPA=₹436 (Meta spend÷orders), COGS=₹0 flagged PARTIAL with 370 missing, gateway=N/A/not_configured with warning, contribution≈₹1,22,778 net_profit≈-₹1,39,530). Waterfall (9 rows), partial banner, warnings, sources.excluded=[Shopify,Razorpay], all 23 KPI testids present. Settings tab COGS add/list/delete flow works and cleans up. Reconciliation: count=373, 214 fully_reconciled + 159 partially_reconciled, 0 unmatched. Meta /api/meta/status returns token_days_left + token_alert. Regression endpoints (/api/dashboard, /api/meta/dashboard) intact. Found and FIXED one blocker bug in POST /api/finance/gateway-fees (500 due to motor mutating doc with _id ObjectId → ValueError in serialize_response).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Financials dashboard (pre-existing, not blocking)", "issues": ["Some pre-existing Recharts console warnings 'width(-1) height(-1)' from other dashboard components when container is momentarily 0-sized. Not related to Phase 8."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_finance.py",
+    "/app/backend/tests/test_finance_api.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "FIXED: /app/backend/finance.py — POST /finance/gateway-fees returned 500 because motor's insert_one(doc) mutates doc in-place to include _id (ObjectId), and the endpoint then spread doc into the JSON response causing 'ObjectId is not iterable' in FastAPI's jsonable_encoder. Added `doc.pop('_id', None)` before returning. Same pattern should be avoided elsewhere; consider projection or copy.",
+    "finance.py get /gateway-fees uses `rows` with datetime `created_at` — currently OK but if this list ever gets larger consider adding projection {'_id': 0} for consistency with other endpoints."
+  ],
+  "updated_files": [
+    "/app/backend/finance.py (bug fix: gateway-fees POST ObjectId serialization)",
+    "/app/backend/tests/test_finance_api.py (new — 18 integration tests)"
+  ],
+  "success_rate": {"backend": "100% (28/28)", "frontend": "100% (14/14)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "None persisted. Test data (TEST_SKU_ZZZ_9999, UI_TEST_SKU_9, TEST_FEE) created transiently during flows and deleted. Verified final: cogs_config=0 rows, gateway_fees=0 rows, cpa_denominator restored to 'orders'.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Phase 8 Financial Engine fully validated. If retesting, run: `cd /app/backend && python3 -m pytest tests/test_finance.py tests/test_finance_api.py -o addopts='' -v`. Ensure COGS + gateway_fees collections stay empty between runs (both test files clean up). Don't trigger Meta/Shiprocket re-syncs. Business ROAS (~2.24) and Meta ROAS (~5.11) MUST remain distinct."
+}
