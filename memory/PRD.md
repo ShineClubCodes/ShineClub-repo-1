@@ -84,6 +84,14 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - `shopify_integration.py`: client_credentials token exchange (NO shpat_), Fernet-encrypted client_secret + access_token (server-side only), /connect /status /disconnect /sync /orders. Sync pulls Orders + Line Items + Products; fulfillment_status and refund (return) data captured from order payload; RTO stays "Not Available" until Shiprocket. Idempotent via db_layer.upsert_external.
 - PENDING USER ACTION: live end-to-end sync test requires the user to enter their real Store Domain (.myshopify.com), Client ID and Client Secret in the Shopify UI page, then click Connect → Sync Now.
 
+## Shopify sync 403 fix (2026-08)
+- Diagnosed real-store sync failure: token valid (shop.json OK) but Shopify returned 403 "requires merchant approval for read_orders/read_products/read_customers scope". Root cause = Dev Dashboard app scopes not granted/approved by merchant (NOT a code bug).
+- Code hardening: `_api_get` detects 403 → raises `ShopifyScopeError(scopes)`; `/sync` now returns HTTP 403 with actionable guidance (exact scopes + read_all_orders for >60-day orders + Protected Customer Data approval) instead of a silent 200/failed; config.status set to `scope_error` with `missing_scopes`.
+- Products sync now paginated (was single 250-page). Incremental watermark (`last_synced_at`) only advances on success/partial (previously advanced on failure, making retries miss older orders).
+- Frontend: red "Permission needed" badge + persistent scope-instructions banner (data-testid shopify-scope-error / shopify-scope-badge) listing missing scopes.
+- USER ACTION REQUIRED to complete sync: enable Admin API scopes read_orders, read_products, read_customers, read_fulfillments, read_returns (+ read_all_orders for orders >60 days), approve Protected Customer Data, re-install/approve app, then Sync Now.
+
+
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 
 ## Backlog (later phases)

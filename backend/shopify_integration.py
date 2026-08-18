@@ -6,6 +6,7 @@ client_secret and access_token are encrypted (Fernet, key from JWT_SECRET) and
 never returned to the frontend. All Shopify calls go through this service layer.
 """
 import os
+import re
 import base64
 import hashlib
 import logging
@@ -56,6 +57,30 @@ async def _exchange_token(shop: str, client_id: str, client_secret: str) -> str:
     return r.json().get("access_token")
 
 
+class ShopifyScopeError(Exception):
+    """403 from Shopify because a required Admin API scope isn't approved."""
+    def __init__(self, scopes):
+        self.scopes = scopes
+        super().__init__(", ".join(scopes) if scopes else "permission denied")
+
+
+_SCOPE_RE = re.compile(r"read_[a-z_]+")
+REQUIRED_SCOPES = ["read_orders", "read_products", "read_customers",
+                   "read_fulfillments", "read_returns"]
+
+
+def _scope_help(missing) -> str:
+    need = list(REQUIRED_SCOPES)
+    for m in (missing or []):
+        if m not in need:
+            need.append(m)
+    return ("Shopify is connected but the app isn't authorised to read this data. "
+            "Open your app in the Shopify Dev Dashboard → Configuration → Admin API access scopes and enable: "
+            + ", ".join(need) + ". To sync orders older than 60 days also enable 'read_all_orders', "
+            "and approve Protected Customer Data access. Save, re-install/approve the app on your store, "
+            "then click Sync Now again.")
+
+
 async def _api_get(shop: str, token: str, path: str, params: dict | None = None):
     url = f"https://{shop}/admin/api/{API_VERSION}/{path}"
     async with httpx.AsyncClient(timeout=60) as c:
@@ -65,6 +90,12 @@ async def _api_get(shop: str, token: str, path: str, params: dict | None = None)
                 import asyncio
                 await asyncio.sleep(int(r.headers.get("Retry-After", 2)))
                 continue
+            if r.status_code == 403:
+                try:
+                    err = str(r.json().get("errors", ""))
+                except Exception:
+                    err = r.text[:200]
+                raise ShopifyScopeError(_SCOPE_RE.findall(err))
             r.raise_for_status()
             return r.json(), r.headers.get("Link", "")
     raise HTTPException(status_code=429, detail="Shopify rate limit — try again")
@@ -109,6 +140,7 @@ async def status(user=Depends(get_current_user)):
         return {"status": "not_connected"}
     return {"status": cfg.get("status", "not_connected"),
             "store_name": cfg.get("store_name"), "shop_domain": cfg.get("shop_domain"),
+            "missing_scopes": cfg.get("missing_scopes"),
             "last_synced_at": cfg.get("last_synced_at"),
             "last_synced_at_ist": db_layer.to_ist(cfg.get("last_synced_at")) if cfg.get("last_synced_at") else None}
 
@@ -208,30 +240,48 @@ async def sync(user=Depends(get_current_user)):
             if not page_info:
                 break
 
-        # ---- products ----
-        pdata, plink = await _api_get(shop, token, "products.json", {"limit": 250})
-        for pr in pdata.get("products", []):
-            for v in pr.get("variants", [{}]):
-                ext = str(v.get("id") or pr["id"])
-                await db_layer.upsert_external("products", "shopify", ext, {
-                    "shopify_product_id": str(pr["id"]),
-                    "shopify_variant_id": str(v.get("id")) if v.get("id") else None,
-                    "name": pr.get("title"), "variant_title": v.get("title"),
-                    "sku": v.get("sku"), "selling_price": float(v.get("price") or 0),
-                    "inventory_quantity": v.get("inventory_quantity"),
-                    "status": pr.get("status", "active"),
-                    # COGS not fetched here; only if Shopify InventoryItem exposes it (not assumed)
-                }, raw_payload={"product_id": pr["id"], "variant": v})
+        # ---- products (paginated) ----
+        p_page = None
+        p_pages = 0
+        while p_pages < 60:
+            p_pages += 1
+            pp = {"limit": 250, "page_info": p_page} if p_page else {"limit": 250}
+            pdata, plink = await _api_get(shop, token, "products.json", pp)
+            for pr in pdata.get("products", []):
+                for v in pr.get("variants", [{}]):
+                    ext = str(v.get("id") or pr["id"])
+                    await db_layer.upsert_external("products", "shopify", ext, {
+                        "shopify_product_id": str(pr["id"]),
+                        "shopify_variant_id": str(v.get("id")) if v.get("id") else None,
+                        "name": pr.get("title"), "variant_title": v.get("title"),
+                        "sku": v.get("sku"), "selling_price": float(v.get("price") or 0),
+                        "inventory_quantity": v.get("inventory_quantity"),
+                        "status": pr.get("status", "active"),
+                        # COGS not fetched here; only if Shopify InventoryItem exposes it (not assumed)
+                    }, raw_payload={"product_id": pr["id"], "variant": v})
+            p_page = _next_page_info(plink)
+            if not p_page:
+                break
 
         status_val = "success" if not failed else "partial"
+    except ShopifyScopeError as e:
+        await db_layer.finish_sync(log_id, status="failed", processed=processed,
+                                   created=created, updated=updated, failed=failed,
+                                   errors=[f"Missing Shopify scopes: {e}"])
+        await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": {
+            "status": "scope_error", "missing_scopes": e.scopes, "updated_at": now_iso()}})
+        raise HTTPException(status_code=403, detail=_scope_help(e.scopes))
     except Exception as e:
         status_val = "failed"; errors.append(str(e))
         logger.error(f"Shopify sync failed: {e}")
 
     await db_layer.finish_sync(log_id, status=status_val, processed=processed,
                                created=created, updated=updated, failed=failed, errors=errors[:20])
-    await db.shopify_config.update_one({"_id": CONFIG_ID},
-                                       {"$set": {"last_synced_at": now_iso()}})
+    # only advance the incremental watermark when a pull actually succeeded
+    set_fields = {"status": "connected", "missing_scopes": None, "updated_at": now_iso()}
+    if status_val in ("success", "partial"):
+        set_fields["last_synced_at"] = now_iso()
+    await db.shopify_config.update_one({"_id": CONFIG_ID}, {"$set": set_fields})
     return {"status": status_val, "processed": processed, "created": created,
             "updated": updated, "failed": failed, "errors": errors[:10]}
 

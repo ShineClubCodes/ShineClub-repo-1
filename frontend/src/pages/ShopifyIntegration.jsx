@@ -35,7 +35,8 @@ export default function ShopifyIntegration() {
   const [start, end] = useMemo(() => range(rng), [rng]);
 
   const { data: status } = useQuery({ queryKey: ["shopify-status"], queryFn: async () => (await api.get("/shopify/status")).data });
-  const connected = status?.status === "connected";
+  const connected = ["connected", "scope_error"].includes(status?.status);
+  const scopeError = status?.status === "scope_error";
   const { data } = useQuery({
     queryKey: ["shopify-orders", start, end, search],
     enabled: connected,
@@ -65,11 +66,22 @@ export default function ShopifyIntegration() {
     <div className="space-y-6" data-testid="shopify-panel">
       <h2 className="text-2xl font-semibold tracking-tight flex items-center gap-2"><Store className="h-6 w-6 text-emerald-400" /> Shopify</h2>
 
+      {scopeError && (
+        <div className="rounded-lg border border-red-500/30 bg-red-500/[0.07] px-4 py-3 text-sm text-red-200 space-y-1.5" data-testid="shopify-scope-error">
+          <p className="font-medium flex items-center gap-1.5"><AlertTriangle className="h-4 w-4" /> Shopify needs permission to read your data</p>
+          <p className="text-red-200/80">Your store is connected, but the app hasn't been approved for the required Admin API scopes. In the Shopify Dev Dashboard open your app → Configuration → Admin API access scopes and enable:</p>
+          <p className="text-red-100 font-mono text-xs bg-black/30 rounded px-2 py-1">{(status?.missing_scopes?.length ? status.missing_scopes : ["read_orders", "read_products", "read_customers"]).join(", ")}, read_fulfillments, read_returns, read_all_orders</p>
+          <p className="text-red-200/80">Approve <b>Protected Customer Data</b> access, save, re-install/approve the app on your store, then click <b>Sync Now</b>.</p>
+        </div>
+      )}
+
       {/* connection */}
       <Card className="p-5 bg-[#141821] border-white/5">
         <div className="flex items-center justify-between mb-3">
           <p className="text-sm font-medium text-slate-200">Connection</p>
-          {connected ? (
+          {scopeError ? (
+            <span className="text-sm text-red-400 flex items-center gap-1.5" data-testid="shopify-scope-badge"><AlertTriangle className="h-4 w-4" /> Permission needed</span>
+          ) : connected ? (
             <span className="text-sm text-emerald-400 flex items-center gap-1.5" data-testid="shopify-connected"><CheckCircle2 className="h-4 w-4" /> Connected</span>
           ) : status?.status === "auth_error" ? (
             <span className="text-sm text-red-400 flex items-center gap-1.5"><AlertTriangle className="h-4 w-4" /> Authentication Error</span>
