@@ -110,6 +110,14 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 
+## Executive dashboard v3 — Shiprocket authoritative (2026-08)
+- Verified data availability against live account: AVAILABLE = order value (`total`), discount, per-item products (name/sku/qty/price/net_total/discount), payment_method, COD flag, status, courier, AWB, delivered/RTO dates. NOT AVAILABLE (returned null + labelled): forward/RTO freight (shipments.cost/shipping_charges/cod_charges/other_charges all "0.00"), settlement (/orders/processing/cod-remittance + /account/details/statements = 404).
+- `/api/dashboard` now returns comprehensive real analytics: executive KPIs, revenue-by-status, money-flow (received vs to-be-received vs total order value; COD/prepaid splits), shipping (N/A with note), RTO analytics (rate, by courier, by value-range), courier performance, product analytics (units/revenue/AOV/RTO%), fulfilment %, daily series (revenue/orders/delivered/rto/received/pending). `/dashboard/costs?group=day|week|month` unchanged.
+- Shiprocket endpoints added: `/orders/{id}` detail (items + tracking events, no PII), `/orders.csv` export, `/status` extended (order_count, last_sync_log stats, last_webhook_at). Webhook records last_webhook_at.
+- Order model enriched: items[] (non-PII), cod_charges/other_charges. Fixed net_total (list payload lacks it → price*qty−discount). Re-migrated 368 orders in place.
+- Frontend: BusinessDashboard rebuilt into sections (Executive/Revenue/Money Flow/Shipping/RTO/Courier/Product/Fulfilment/Sync Status) with expanded date filters (Today→All Time+Custom). Orders table: gross/discount/net/received/pending cols, sort, CSV export, status filters, clickable order-detail modal. Shipping cost cols show N/A.
+- Verified via curl+screenshot: 368 orders, gross ₹3,58,945, RTO 10.3%, money received ₹1,92,661/pending ₹93,706, products & couriers populated. NOTE: only 368 orders imported (user expects 500+) — a re-sync may pull more; shipping/settlement genuinely unavailable via API.
+
 ## Payment + Money/Shipping panels (2026-08)
 - Fixed payment=0: Shiprocket has no `sub_total`; order value is in `total`. Also parsed Shiprocket's human date format ("19 Jul 2026, 10:41 AM") + `created_at` fallback to ISO (order_date was null → dashboard filtered everything out). Re-migrated all 368 existing orders in place (no re-sync).
 - New fields on orders: payment, payment_method (cod/prepaid), payment_status, is_cod, forward_shipping_charge, rto_charge. Orders "Subtotal" column renamed "Payment".

@@ -182,6 +182,14 @@ def _map_order(o: dict) -> dict:
     discount = _num(discount)
     method = (o.get("payment_method") or "").strip().lower()
     is_cod = bool(o.get("cod")) or method == "cod"
+    item_list = []
+    for i in items:
+        iqty = int(_num(i.get("quantity") or i.get("units") or 0))
+        iprice = _num(i.get("price"))
+        idisc = _num(i.get("discount"))
+        inet = _num(i.get("net_total")) or round(iprice * iqty - idisc, 2)
+        item_list.append({"name": i.get("name"), "sku": i.get("channel_sku") or i.get("sku"),
+                          "quantity": iqty, "price": iprice, "net_total": inet, "discount": idisc})
 
     shipments = o.get("shipments") or []
     sh = shipments[0] if isinstance(shipments, list) and shipments else (shipments if isinstance(shipments, dict) else {})
@@ -204,6 +212,9 @@ def _map_order(o: dict) -> dict:
         "payment_method": "cod" if is_cod else "prepaid",
         "payment_status": o.get("payment_status"),
         "is_cod": is_cod,
+        "items": item_list,
+        "cod_charges": _num(sh.get("cod_charges") or o.get("cod_charges") or 0),
+        "other_charges": _num(o.get("other_charges") or 0),
         "forward_shipping_charge": round(fwd_ship, 2),
         "rto_charge": round(rto_charge, 2),
         "original_status": original,
@@ -244,12 +255,62 @@ async def connect(payload: dict = Body(...), user=Depends(get_current_user)):
     return {"status": "connected", "company_name": data.get("company_name") or email}
 
 
+@shiprocket_router.get("/orders/{order_id}")
+async def order_detail(order_id: str, user=Depends(get_current_user)):
+    doc = await db.orders.find_one(
+        {"source_system": "shiprocket",
+         "$or": [{"external_id": order_id}, {"external_order_id": order_id}, {"shiprocket_order_id": order_id}]},
+        {"raw_payload": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Order not found")
+    doc["id"] = str(doc.pop("_id"))
+    events = await db.shipment_events.find(
+        {"order_id": {"$in": [doc.get("external_id"), doc.get("external_order_id"), doc.get("shiprocket_order_id")]}},
+        {"_id": 0, "event_key": 0}).sort("event_date", 1).to_list(200)
+    doc["events"] = events
+    return doc
+
+
+@shiprocket_router.get("/orders.csv")
+async def orders_csv(status_filter: str = "all", start: str = None, end: str = None,
+                     user=Depends(get_current_user)):
+    import csv, io
+    q = {"source_system": "shiprocket"}
+    if status_filter == "non_rto":
+        q["normalized_status"] = {"$nin": list(RTO_STATUSES)}
+    elif status_filter in FULFIL_FILTERS:
+        q["normalized_status"] = {"$in": FULFIL_FILTERS[status_filter]}
+    if start or end:
+        rng = {}
+        if start: rng["$gte"] = start
+        if end: rng["$lte"] = end + "T23:59:59"
+        q["order_date"] = rng
+    docs = await db.orders.find(q, {"raw_payload": 0}).sort("order_date", -1).to_list(100000)
+    buf = io.StringIO()
+    cols = ["external_order_id", "order_date", "quantity", "subtotal", "discount", "net_revenue",
+            "payment", "payment_method", "normalized_status", "courier_name", "awb_number",
+            "delivered_date", "rto_status", "forward_shipping_charge", "rto_charge"]
+    w = csv.writer(buf)
+    w.writerow(cols)
+    for d in docs:
+        w.writerow([d.get(c, "") for c in cols])
+    from fastapi.responses import Response
+    return Response(content=buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=shineclub_orders.csv"})
+
+
 @shiprocket_router.get("/status")
 async def status(user=Depends(get_current_user)):
     cfg = await _get_config()
     if not cfg:
         return {"status": "not_connected"}
     base = os.environ["FRONTEND_URL"].rstrip("/")
+    last_log = await db.sync_logs.find_one({"source_system": "shiprocket"}, sort=[("_id", -1)])
+    order_count = await db.orders.count_documents({"source_system": "shiprocket"})
+    log = {}
+    if last_log:
+        log = {k: last_log.get(k) for k in ("status", "records_processed", "records_created",
+                                            "records_updated", "records_failed", "started_at", "finished_at")}
     return {
         "status": cfg.get("status", "not_connected"),
         "company_name": cfg.get("company_name"),
@@ -258,6 +319,9 @@ async def status(user=Depends(get_current_user)):
         "last_synced_at_ist": db_layer.to_ist(cfg.get("last_synced_at")) if cfg.get("last_synced_at") else None,
         "webhook_url": f"{base}/api/hooks/fulfilment",
         "webhook_token": cfg.get("webhook_token"),
+        "last_webhook_at": cfg.get("last_webhook_at"),
+        "order_count": order_count,
+        "last_sync_log": log,
         "sync": cfg.get("sync") or {"running": False},
     }
 
@@ -472,4 +536,5 @@ async def webhook(request: Request):
         {"source_system": "shiprocket",
          "$or": [{"external_id": sr_id}, {"external_order_id": channel_id}, {"awb_number": awb}]},
         {"$set": {k: v for k, v in upd.items() if v is not None}})
+    await db.shiprocket_config.update_one({"_id": CONFIG_ID}, {"$set": {"last_webhook_at": now_iso()}})
     return {"ok": True}
