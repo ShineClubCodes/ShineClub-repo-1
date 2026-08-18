@@ -456,9 +456,13 @@ async def expense_stats(source_type: str = "all", paid_by: str = "all",
     for d in docs:
         key = (d.get("description") or "").strip().lower()
         groups[key].append(d)
+    dismissed = set()
+    async for dd in db.duplicate_dismissals.find({}):
+        dismissed.add(tuple(sorted(dd.get("ids", []))))
+
     recurring = []
     for key, items in groups.items():
-        if len(items) >= 3 and key:
+        if key and (len(items) >= 3 or any(i.get("is_recurring") for i in items)):
             amounts = [i.get("amount", 0) for i in items]
             recurring.append({
                 "description": items[0].get("description"),
@@ -469,38 +473,30 @@ async def expense_stats(source_type: str = "all", paid_by: str = "all",
             })
     recurring.sort(key=lambda x: x["total"], reverse=True)
 
-    # potential duplicates: same amount + same description within 7 days
+    # potential duplicates: group by identical description + amount (count >= 2)
     duplicates = []
-    seen = set()
     for key, items in groups.items():
         if len(items) < 2:
             continue
         by_amt = defaultdict(list)
         for i in items:
             by_amt[round(i.get("amount", 0), 2)].append(i)
-        for amt, group in by_amt.items():
-            if len(group) < 2:
+        for amt, grp in by_amt.items():
+            if len(grp) < 2:
                 continue
-            for a in range(len(group)):
-                for b in range(a + 1, len(group)):
-                    da, dbb = group[a].get("date"), group[b].get("date")
-                    close = True
-                    if da and dbb:
-                        try:
-                            close = abs((datetime.fromisoformat(da) - datetime.fromisoformat(dbb)).days) <= 7
-                        except Exception:
-                            close = True
-                    if close:
-                        pair = tuple(sorted([str(group[a]["_id"]), str(group[b]["_id"])]))
-                        if pair in seen:
-                            continue
-                        seen.add(pair)
-                        duplicates.append({
-                            "description": group[a].get("description"),
-                            "amount": amt,
-                            "dates": [da, dbb],
-                            "ids": list(pair),
-                        })
+            ids = sorted(str(g["_id"]) for g in grp)
+            if tuple(ids) in dismissed:
+                continue
+            if any(g.get("is_recurring") for g in grp):
+                continue
+            duplicates.append({
+                "description": grp[0].get("description"),
+                "amount": amt,
+                "count": len(grp),
+                "dates": [g.get("date") for g in grp],
+                "ids": ids,
+            })
+    duplicates.sort(key=lambda x: x["count"], reverse=True)
 
     return {
         "cards": {
@@ -518,6 +514,29 @@ async def expense_stats(source_type: str = "all", paid_by: str = "all",
         "duplicates": duplicates[:20],
         "count": len(docs),
     }
+
+
+@expenses_router.post("/duplicates/resolve")
+async def resolve_duplicate(payload: dict = Body(...), user=Depends(get_current_user)):
+    """Resolve a flagged potential-duplicate pair.
+
+    action='dismiss'  -> remember the pair as 'not a duplicate' (won't show again)
+    action='recurring' -> mark both expenses as recurring (removed from duplicates,
+                          surfaced in the Recurring section)
+    """
+    ids = payload.get("ids") or []
+    action = payload.get("action", "dismiss")
+    if len(ids) < 2:
+        raise HTTPException(status_code=400, detail="Two expense ids are required")
+    key = sorted(ids)
+    await db.duplicate_dismissals.update_one(
+        {"ids": key}, {"$set": {"ids": key, "action": action, "created_at": now_iso()}},
+        upsert=True)
+    if action == "recurring":
+        oids = [to_oid(i) for i in ids if to_oid(i)]
+        await db.expenses.update_many({"_id": {"$in": oids}},
+                                      {"$set": {"is_recurring": True, "updated_at": now_iso()}})
+    return {"ok": True, "action": action}
 
 
 # --------------------------------------------------------------------------- #

@@ -96,6 +96,11 @@ export default function ExpenseTracker() {
     mutationFn: async ({ id, category }) => (await api.put(`/expenses/${id}`, { category })).data,
     onSuccess: () => { toast.success("Category updated"); invalidate(); },
   });
+  const resolveDup = useMutation({
+    mutationFn: async ({ ids, action }) => (await api.post("/expenses/duplicates/resolve", { ids, action })).data,
+    onSuccess: (_, v) => { toast.success(v.action === "recurring" ? "Marked as recurring expense" : "Dismissed — not a duplicate"); invalidate(); },
+    onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)),
+  });
 
   const cards = stats?.cards || {};
   const pc = stats?.partner_contributions || { partners: [] };
@@ -229,11 +234,19 @@ export default function ExpenseTracker() {
             )) : <p className="text-sm text-slate-500">None detected.</p>}
           </Card>
           <Card className="p-5 bg-[#141821] border-white/5" data-testid="duplicates-section">
-            <p className="text-sm font-medium mb-3 flex items-center gap-1.5"><AlertTriangle className="h-4 w-4 text-amber-400" /> Potential Duplicates</p>
+            <p className="text-sm font-medium flex items-center gap-1.5"><AlertTriangle className="h-4 w-4 text-amber-400" /> Potential Duplicates</p>
+            <p className="text-xs text-slate-500 mb-3">Same description &amp; amount within a week — possible double entries. Nothing is deleted automatically.</p>
             {stats?.duplicates?.length ? stats.duplicates.map((d, i) => (
-              <div key={i} className="flex justify-between text-sm py-1">
-                <span className="text-slate-300">{d.description} — {inr(d.amount)}</span>
-                <Badge variant="outline" className="bg-amber-500/15 text-amber-300 border-amber-500/20">review</Badge>
+              <div key={i} className="flex items-center justify-between text-sm py-1.5 gap-2 border-b border-white/5 last:border-0">
+                <span className="text-slate-300 truncate">{d.description} — {inr(d.amount)} <span className="text-slate-500">×{d.count}</span></span>
+                <div className="flex gap-1 shrink-0">
+                  <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-slate-400 hover:text-emerald-300"
+                    data-testid={`dup-notdup-${i}`} disabled={resolveDup.isPending}
+                    onClick={() => resolveDup.mutate({ ids: d.ids, action: "dismiss" })}>Not duplicate</Button>
+                  <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-slate-400 hover:text-blue-300"
+                    data-testid={`dup-recurring-${i}`} disabled={resolveDup.isPending}
+                    onClick={() => resolveDup.mutate({ ids: d.ids, action: "recurring" })}>Recurring</Button>
+                </div>
               </div>
             )) : <p className="text-sm text-slate-500">None detected.</p>}
           </Card>
