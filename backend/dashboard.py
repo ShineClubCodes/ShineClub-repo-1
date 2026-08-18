@@ -43,7 +43,7 @@ def _val_bucket(v):
     return "₹2000+"
 
 
-async def get_dashboard(start: date, end: date) -> dict:
+async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict:
     dates = _daterange(start, end)
     next_day = (end + timedelta(days=1)).isoformat()
     orders = await db.orders.find(
@@ -165,6 +165,8 @@ async def get_dashboard(start: date, end: date) -> dict:
         "ad_spend": ad_spend if ad_spend else (0 if total_expenses else None),
         "net_revenue_after_charges": (round(net_revenue - (fwd_total + rto_charge_total), 2)
                                       if (has_orders and shipping_available) else None),
+        "net_margin_after_charges": (round(net_revenue - (fwd_total + rto_charge_total) - total_expenses, 2)
+                                     if has_orders else None),
     }
 
     # fulfilment with %
@@ -203,6 +205,16 @@ async def get_dashboard(start: date, end: date) -> dict:
         "delivered": v["delivered"], "rto": v["rto"],
         "rto_pct": round(v["rto"] / v["orders"] * 100, 1) if v["orders"] else 0,
     } for k, v in products.items()], key=lambda x: -x["revenue"])[:50]
+
+    # RTO alerts: couriers/products whose RTO% crosses the threshold (min 5 orders)
+    alerts = []
+    for c in courier_rows:
+        if c["orders"] >= 5 and c["rto_pct"] >= threshold:
+            alerts.append({"type": "Courier", "name": c["courier"], "rto_pct": c["rto_pct"], "orders": c["orders"]})
+    for p in product_rows:
+        if p["orders"] >= 5 and p["rto_pct"] >= threshold:
+            alerts.append({"type": "Product", "name": p["product"], "rto_pct": p["rto_pct"], "orders": p["orders"]})
+    alerts.sort(key=lambda a: -a["rto_pct"])
 
     # daily series + monthly rto trend
     dd = defaultdict(lambda: {"revenue": 0.0, "net_revenue": 0.0, "orders": 0, "rto": 0, "delivered": 0, "received": 0.0, "pending": 0.0})
@@ -244,6 +256,7 @@ async def get_dashboard(start: date, end: date) -> dict:
         "shiprocket_connected": connected, "has_orders": has_orders,
         "kpis": kpis, "fulfilment": fulfilment, "rto": rto,
         "couriers": courier_rows, "products": product_rows,
+        "alerts": alerts, "rto_threshold": threshold,
         "series": series, "expense_categories": expense_categories,
         "shipping_available": shipping_available,
         "shipping_note": SHIPPING_NOTE, "settlement_note": SETTLEMENT_NOTE,
@@ -252,13 +265,13 @@ async def get_dashboard(start: date, end: date) -> dict:
 
 
 @dashboard_router.get("")
-async def dashboard(start: str = None, end: str = None, user=Depends(get_current_user)):
+async def dashboard(start: str = None, end: str = None, rto_threshold: float = 20.0, user=Depends(get_current_user)):
     today = date.today()
     e = date.fromisoformat(end) if end else today
     s = date.fromisoformat(start) if start else (e - timedelta(days=29))
     if s > e: s, e = e, s
     if (e - s).days > 1200: s = e - timedelta(days=1200)
-    return await get_dashboard(s, e)
+    return await get_dashboard(s, e, rto_threshold)
 
 
 @dashboard_router.get("/costs")

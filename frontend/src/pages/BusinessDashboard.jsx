@@ -177,7 +177,19 @@ export default function BusinessDashboard() {
             <Stat l="Total Shipping" v={money(k.total_shipping)} na={!data?.shipping_available} testid="ship-total" />
             <Stat l="COD Charges" v={money(k.cod_charges)} na={!data?.shipping_available} testid="ship-cod" />
             <Stat l="Net Rev After Charges" v={money(k.net_revenue_after_charges)} na={!data?.shipping_available} testid="ship-netafter" />
+            <Stat l="Net Margin After Charges" v={money(k.net_margin_after_charges)} accent testid="ship-margin" />
           </div>
+          <p className="text-xs text-slate-500">Net Margin After Charges = Net Revenue − Shipping − Expenses (excludes product COGS/ads — not true profit).</p>
+
+          {/* RTO ALERTS */}
+          {(data?.alerts || []).length > 0 && (
+            <div className="rounded-lg border border-red-500/25 bg-red-500/[0.07] px-4 py-3" data-testid="rto-alerts">
+              <p className="text-sm font-medium text-red-200 flex items-center gap-1.5"><TriangleAlert className="h-4 w-4" /> High-RTO alerts (RTO ≥ {data.rto_threshold}%)</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {data.alerts.map((a, i) => <Badge key={i} variant="outline" className="bg-red-500/15 text-red-200 border-red-500/25">{a.type}: {a.name} — {a.rto_pct}% ({a.orders} orders)</Badge>)}
+              </div>
+            </div>
+          )}
 
           {/* RTO */}
           <H>RTO Analytics</H>

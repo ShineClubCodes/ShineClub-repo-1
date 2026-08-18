@@ -110,6 +110,14 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 
+## Sync/billing/margin/alerts + PII fix (2026-08)
+- Confirmed Shiprocket account holds 369 orders total (orders meta.total=369) — not 500+. Re-sync imported all 369 (idempotent, 0 dupes).
+- Freight: extended capture to freight_charges/freight/rto_freight but account returns 0.00 on all freight fields → shipping shown as N/A with checked-fields note. Also confirmed /shipments & /orders/show expose freight_description only (no numeric amount for this account); settlement endpoints 404.
+- PRIVACY FIX: raw_payload was storing customer PII (customer_*/billing_*/phone/address/pincode/geo). Added recursive _strip_pii() on all upserts + webhook; re-migrated all 369 (0 PII keys remain).
+- Added KPI net_margin_after_charges (Net Revenue − Shipping − Expenses, labelled not-true-profit).
+- Added RTO alerts: dashboard `alerts[]` + `rto_threshold` param (default 20%, min 5 orders) flags couriers & products over threshold; red alerts panel in UI.
+- Verified via curl+screenshot: order_count 369, net_margin ₹97,686, alerts (Amazon 25.9%, Blue Dart 21.4%, DTDC 20%, Hyper Foam 22.2%).
+
 ## Executive dashboard v3 — Shiprocket authoritative (2026-08)
 - Verified data availability against live account: AVAILABLE = order value (`total`), discount, per-item products (name/sku/qty/price/net_total/discount), payment_method, COD flag, status, courier, AWB, delivered/RTO dates. NOT AVAILABLE (returned null + labelled): forward/RTO freight (shipments.cost/shipping_charges/cod_charges/other_charges all "0.00"), settlement (/orders/processing/cod-remittance + /account/details/statements = 404).
 - `/api/dashboard` now returns comprehensive real analytics: executive KPIs, revenue-by-status, money-flow (received vs to-be-received vs total order value; COD/prepaid splits), shipping (N/A with note), RTO analytics (rate, by courier, by value-range), courier performance, product analytics (units/revenue/AOV/RTO%), fulfilment %, daily series (revenue/orders/delivered/rto/received/pending). `/dashboard/costs?group=day|week|month` unchanged.

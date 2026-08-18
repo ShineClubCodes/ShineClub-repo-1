@@ -143,6 +143,22 @@ def _num(v):
         return 0.0
 
 
+_PII_TERMS = ("customer", "billing", "email", "phone", "address", "pincode",
+              "latitude", "longitude", "recipient", "consignee")
+_PII_KEYS = {"pickup_boy_name", "pickup_boy_contact_no",
+             "delivery_executive_name", "delivery_executive_number"}
+
+
+def _strip_pii(o):
+    """Recursively drop any customer/PII fields so they are never stored."""
+    if isinstance(o, dict):
+        return {k: _strip_pii(v) for k, v in o.items()
+                if k not in _PII_KEYS and not any(t in k.lower() for t in _PII_TERMS)}
+    if isinstance(o, list):
+        return [_strip_pii(x) for x in o]
+    return o
+
+
 _DATE_FMTS = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%d %b %Y, %I:%M %p",
               "%d %b %Y", "%Y-%m-%d", "%d-%m-%Y %H:%M", "%d-%m-%Y"]
 
@@ -193,8 +209,8 @@ def _map_order(o: dict) -> dict:
 
     shipments = o.get("shipments") or []
     sh = shipments[0] if isinstance(shipments, list) and shipments else (shipments if isinstance(shipments, dict) else {})
-    fwd_ship = _num(sh.get("shipping_charges") or sh.get("cost") or o.get("shipping_charges") or 0)
-    rto_charge = _num(sh.get("rto_charges") or sh.get("rto_charge") or 0)
+    fwd_ship = _num(sh.get("freight_charges") or sh.get("freight") or sh.get("shipping_charges") or sh.get("cost") or o.get("shipping_charges") or 0)
+    rto_charge = _num(sh.get("rto_charges") or sh.get("rto_charge") or sh.get("rto_freight") or 0)
     original = o.get("status") or o.get("current_status") or ""
     normalized = normalize_status(original)
     rto_status = normalized if normalized in RTO_STATUSES else "Not RTO"
@@ -369,7 +385,7 @@ async def _run_sync(incremental: bool):
                     ext = doc["shiprocket_order_id"] or doc["external_order_id"]
                     if not ext:
                         continue
-                    action, _ = await db_layer.upsert_external("orders", "shiprocket", ext, doc, raw_payload=o)
+                    action, _ = await db_layer.upsert_external("orders", "shiprocket", ext, doc, raw_payload=_strip_pii(o))
                     created += action == "created"; updated += action == "updated"
                     all_ids.append((ext, doc.get("shipment_id"), doc.get("external_order_id")))
                 except Exception as e:
