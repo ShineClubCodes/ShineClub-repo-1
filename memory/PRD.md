@@ -110,6 +110,12 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 
+## Shopify → Shiprocket migration (2026-08)
+- Shopify FULLY removed: deleted backend `shopify_integration.py`, frontend `ShopifyIntegration.jsx`, nav item, dashboard references, seeded Shopify orders/order_items, and `shopify_config`. `seed_sample_data` no longer runs (no mock/seed order data).
+- Shiprocket is the SINGLE source of truth (`backend/shiprocket_integration.py`, `/api/shiprocket/*`): API-user email+password → bearer token (~240h, Fernet-encrypted, auto re-login); `/connect /status /disconnect /sync (bg full pagination) /sync/progress /orders /webhook (x-api-key)`. Order model has NO customer/PII (external_order_id, shiprocket_order_id, order_date, subtotal, quantity=sum(units), discount, net_revenue, original+normalized status, courier, awb, shipped/delivered/rto dates, rto_status). Idempotent upsert. Status normalized into dashboard categories; background tracking enrichment → `shipment_events`.
+- Dashboard rewritten for Shiprocket: Sales + Expenses + Fulfilment buckets + RTO (total/initiated/in-transit/received/rate). "Not recorded" for unavailable; date filters Today→All Time+custom.
+- Self-tested: bad-cred connect→400, webhook bad token→401/404, UI renders, nav-shopify gone. LIVE 500+ import acceptance test PENDING user's real Shiprocket API credentials (entered via UI).
+
 ## Backlog (later phases)
 - P0: Shopify/Razorpay/Shiprocket/Meta ingestion + upsert on (source_system, external_id); reconciliation engine implementing the fallback flow
 - P1: charts/dashboard for daily/weekly/monthly P&L, ROAS/NC-ROAS

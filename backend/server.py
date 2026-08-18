@@ -13,13 +13,12 @@ from starlette.middleware.cors import CORSMiddleware
 from database import db
 from auth import auth_router, get_current_user, seed_admin
 from crud import all_crud_routers, ENTITIES
-from seed import seed_sample_data
 from expenses import (
     expenses_router, partners_router, ensure_expense_indexes, seed_expenses_data,
 )
 from db_layer import ensure_external_indexes
 from dashboard import dashboard_router
-from shopify_integration import shopify_router
+from shiprocket_integration import shiprocket_router
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -62,7 +61,7 @@ for r in all_crud_routers():
 api_router.include_router(expenses_router)
 api_router.include_router(partners_router)
 api_router.include_router(dashboard_router)
-api_router.include_router(shopify_router)
+api_router.include_router(shiprocket_router)
 app.include_router(api_router)
 
 app.add_middleware(
@@ -85,14 +84,14 @@ async def startup():
     await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=3600)
     await db.login_attempts.create_index("identifier")
     for _, collection, _, _ in ENTITIES:
-        await db[collection].create_index("shopify_order_id")
         await db[collection].create_index("source_system")
     await db.orders.create_index("external_id")
+    await db.orders.create_index("normalized_status")
+    await db.shipment_events.create_index("event_key", unique=True)
     await db.daily_summaries.create_index("date", unique=True)
     await ensure_expense_indexes()
     await ensure_external_indexes()
     await seed_admin()
-    await seed_sample_data()
     await seed_expenses_data()
     logger.info("Startup complete: indexes, admin and sample data ready.")
 
