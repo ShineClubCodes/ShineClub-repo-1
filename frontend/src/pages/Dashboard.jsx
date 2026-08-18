@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import SheetsSync from "@/pages/SheetsSync";
 import {
   Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert,
 } from "lucide-react";
@@ -226,6 +227,23 @@ export default function Dashboard() {
               </div>
             </div>
           ))}
+
+          <div>
+            <p className="px-3 mb-1.5 text-[11px] uppercase tracking-wider text-slate-600">
+              Integrations
+            </p>
+            <button
+              data-testid="nav-sheets"
+              onClick={() => setActive("sheets")}
+              className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "sheets"
+                  ? "bg-emerald-400/10 text-emerald-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              Google Sheets
+            </button>
+          </div>
         </nav>
       </aside>
 
@@ -235,7 +253,11 @@ export default function Dashboard() {
           <div>
             <p className="text-xs text-slate-500">Internal BI &amp; Profitability</p>
             <p className="text-sm font-medium">
-              {active === "overview" ? "Overview" : activeEntity?.label}
+              {active === "overview"
+                ? "Overview"
+                : active === "sheets"
+                ? "Google Sheets"
+                : activeEntity?.label}
             </p>
           </div>
           <div className="flex items-center gap-4">
@@ -257,6 +279,8 @@ export default function Dashboard() {
         <main className="flex-1 overflow-y-auto p-8">
           {active === "overview" ? (
             <Overview onOpen={setActive} />
+          ) : active === "sheets" ? (
+            <SheetsSync />
           ) : (
             activeEntity && <EntityTable entity={activeEntity} />
           )}

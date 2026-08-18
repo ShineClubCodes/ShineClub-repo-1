@@ -35,12 +35,13 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Idempotent sample data seeding (6 orders incl. 1 RTO + 1 fallback-matched)
 - Verification UI: login + overview + per-entity tables
 - Indexes: unique users.email & daily_summaries.date, shopify_order_id + source_system on all business collections, TTL on reset tokens
-- Tested: 35/35 backend + full frontend E2E, 100%
+- Google Sheets → Expenses sync (secure OAuth): 3-legged OAuth (encrypted tokens), sheet config, historical + incremental sync, duplicate protection (partial unique index on source_system+external_id), edited-row detection (row_hash), soft-delete of removed rows, sync logs, Integrations UI panel. Live connection requires GOOGLE_CLIENT_ID/SECRET env.
+- Tested: 35/35 backend + full frontend E2E; Sheets reconciliation logic unit-verified
 
 ## Personas
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness
 
 ## Backlog (later phases)
 - P0: Shopify/Razorpay/Shiprocket/Meta ingestion + upsert on (source_system, external_id); reconciliation engine implementing the fallback flow
-- P1: charts/dashboard for daily/weekly/monthly P&L, ROAS/NC-ROAS; Excel expense import
+- P1: charts/dashboard for daily/weekly/monthly P&L, ROAS/NC-ROAS
 - P2: AI insights/anomaly detection; role-based team access; alerts on unmatched records

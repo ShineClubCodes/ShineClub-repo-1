@@ -241,6 +241,9 @@ class ExpenseBase(BaseModel):
     is_recurring: bool = False
     recurrence: Optional[str] = None             # weekly|monthly|yearly
     created_by: Optional[str] = None             # user id
+    is_deleted: bool = False                     # soft delete (row removed from sheet)
+    sheet_row: Optional[int] = None              # source row number (Google Sheets)
+    last_synced_at: Optional[str] = None
 
 
 class Expense(BaseDocument, ExpenseBase):
@@ -341,6 +344,7 @@ class SyncLogBase(BaseModel):
     records_fetched: int = 0
     records_created: int = 0
     records_updated: int = 0
+    records_deleted: int = 0
     records_failed: int = 0
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
