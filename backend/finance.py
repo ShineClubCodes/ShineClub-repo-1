@@ -98,9 +98,12 @@ async def upsert_cogs(payload: dict = Body(...), user=Depends(get_current_user))
     sku = str(payload.get("sku") or "").strip()
     if not sku:
         raise HTTPException(status_code=400, detail="sku is required")
-    doc = {"sku": sku, "product_name": payload.get("product_name"),
-           "unit_cogs": float(payload.get("unit_cogs") or 0),
-           "effective_date": payload.get("effective_date") or date.today().isoformat(),
+    existing = await db.cogs_config.find_one({"sku": sku}) or {}
+    uc = payload.get("unit_cogs")
+    doc = {"sku": sku,                                   # SKU/identifier is STABLE — never changed here
+           "product_name": payload.get("product_name") if payload.get("product_name") is not None else existing.get("product_name"),
+           "unit_cogs": (float(uc) if uc not in (None, "") else existing.get("unit_cogs")),
+           "effective_date": payload.get("effective_date") or existing.get("effective_date") or date.today().isoformat(),
            "updated_at": now_iso()}
     await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
     return doc
@@ -141,7 +144,74 @@ async def delete_fee(fee_id: str, user=Depends(get_current_user)):
 # --------------------------------------------------------------------------- #
 async def _cogs_map():
     rows = await db.cogs_config.find({}, {"_id": 0}).to_list(5000)
-    return {str(r["sku"]): r["unit_cogs"] for r in rows}
+    return {str(r["sku"]): r["unit_cogs"] for r in rows if r.get("unit_cogs") is not None}
+
+
+def _prod_key(it):
+    """Stable product identity: SKU first, else product-id, else name (flagged)."""
+    sku = str(it.get("sku") or "").strip()
+    if sku:
+        return sku, True
+    pid = str(it.get("product_id") or "").strip()
+    if pid:
+        return pid, True
+    return str(it.get("name") or "?").strip(), False
+
+
+@finance_router.get("/products")
+async def products(search: str = None, sort: str = "units", user=Depends(get_current_user)):
+    """Discover products from REAL Shiprocket order items; merge configured COGS.
+    Never invents products or costs. SKU/identifier is the stable mapping key."""
+    orders = await db.orders.find({"source_system": "shiprocket"}, {"items": 1}).to_list(200000)
+    agg = {}
+    for o in orders:
+        for it in (o.get("items") or []):
+            key, has_sku = _prod_key(it)
+            a = agg.setdefault(key, {"key": key, "has_stable_id": has_sku, "names": defaultdict(int),
+                                     "units": 0, "revenue": 0.0})
+            a["names"][it.get("name") or "?"] += 1
+            a["units"] += int(it.get("quantity") or 0)
+            a["revenue"] += it.get("net_total") or 0
+    cogs_rows = {str(r["sku"]): r for r in await db.cogs_config.find({}, {"_id": 0}).to_list(5000)}
+    out = []
+    for key, a in agg.items():
+        cfg = cogs_rows.get(key)
+        discovered = max(a["names"].items(), key=lambda x: x[1])[0]
+        name = (cfg or {}).get("product_name") or discovered
+        uc = (cfg or {}).get("unit_cogs")
+        configured = uc is not None
+        rev = round(a["revenue"], 2)
+        total_cogs = round(uc * a["units"], 2) if configured else None
+        margin = round(rev - total_cogs, 2) if configured else None
+        out.append({
+            "product_id": key, "sku": key if a["has_stable_id"] else None, "name": name,
+            "has_stable_id": a["has_stable_id"], "unit_cogs": uc, "currency": "INR",
+            "units_sold": a["units"], "revenue": rev, "total_cogs": total_cogs,
+            "revenue_after_cogs": margin, "margin_pct": (round(margin / rev * 100, 1) if (configured and rev) else None),
+            "cogs_pct": (round(total_cogs / rev * 100, 1) if (configured and rev) else None),
+            "status": "configured" if configured else "not_configured",
+            "effective_date": (cfg or {}).get("effective_date"),
+            "last_updated": (cfg or {}).get("updated_at"),
+            "name_variants": (sorted(a["names"]) if len(a["names"]) > 1 else None),
+        })
+    if search:
+        s = search.lower()
+        out = [p for p in out if s in (p["name"] or "").lower() or s in (p["product_id"] or "").lower()]
+    keymap = {"units": lambda p: -p["units_sold"], "unit_cogs": lambda p: -(p["unit_cogs"] or 0),
+              "total_cogs": lambda p: -(p["total_cogs"] or 0), "name": lambda p: (p["name"] or "").lower()}
+    out.sort(key=keymap.get(sort, keymap["units"]))
+    total_units = sum(p["units_sold"] for p in out)
+    with_cogs = sum(1 for p in out if p["status"] == "configured")
+    total_cogs = round(sum(p["total_cogs"] or 0 for p in out), 2)
+    missing_units = sum(p["units_sold"] for p in out if p["status"] != "configured")
+    return {
+        "products": out,
+        "summary": {"total_products": len(out), "with_cogs": with_cogs,
+                    "missing_cogs": len(out) - with_cogs, "total_units_sold": total_units,
+                    "total_cogs": total_cogs, "units_missing_cogs": missing_units},
+        "note": "Products discovered from actual Shiprocket order items. SKU/identifier is the stable mapping key; "
+                "editing a product name does NOT change it. Missing COGS is flagged, never treated as ₹0.",
+    }
 
 
 @finance_router.get("/report")
@@ -175,6 +245,7 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     cogs_missing_skus = set()
     cogs_missing_orders = 0
     cogs_missing_revenue = 0.0
+    cogs_breakdown = defaultdict(lambda: {"name": None, "units": 0, "cogs": 0.0})
     forward = rto_ship = 0.0
     fwd_missing = 0
 
@@ -210,6 +281,9 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
                 cogs_missing_skus.add(sku or it.get("name") or "?")
             else:
                 cogs_total += uc * qty
+                bkey = sku or str(it.get("name") or "?")
+                b = cogs_breakdown[bkey]
+                b["units"] += qty; b["cogs"] += uc * qty; b["name"] = it.get("name") or bkey
         if order_missing:
             cogs_missing_orders += 1
             cogs_missing_revenue += (o.get("net_revenue") or 0)
@@ -307,7 +381,10 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         "cogs": {"amount": cogs_total, "source": "Internal (SKU-level)", "complete": cogs_complete,
                  "missing_orders": cogs_missing_orders, "missing_skus": sorted(cogs_missing_skus)[:50],
                  "affected_revenue": round(cogs_missing_revenue, 2),
-                 "definition": "Σ(Unit COGS × Quantity)"},
+                 "definition": "Σ(Unit COGS × Quantity)",
+                 "breakdown": sorted([{"product": v["name"], "sku": k, "units": v["units"],
+                                       "total_cogs": round(v["cogs"], 2)} for k, v in cogs_breakdown.items()],
+                                     key=lambda x: -x["total_cogs"])[:50]},
         "shipping": {"forward": {"amount": forward, "source": "Shiprocket /shipments", "date_basis": DATE_LABELS[basis]},
                      "rto": {"amount": rto_ship, "source": "Shiprocket /shipments"},
                      "total": total_shipping, "definition": "Forward + RTO (no double counting)"},

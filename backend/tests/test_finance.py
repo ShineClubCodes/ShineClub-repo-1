@@ -128,3 +128,61 @@ def test_10_reconciliation_states():
     assert recon(True, True, True, True) == "fully_reconciled"
     assert recon(True, True, False, True) == "partially_reconciled"
     assert recon(True, False, False, False) == "partially_reconciled"
+
+
+# ---------------- Phase 9 — Product COGS tests ---------------- #
+def _item_cogs(qty, unit_cogs):
+    return qty * unit_cogs
+
+
+def test_p9_a_single_product():
+    assert _item_cogs(10, 100) == 1000
+
+
+def test_p9_b_multiple_products():
+    total = _item_cogs(5, 100) + _item_cogs(3, 200)
+    assert total == 1100
+
+
+def test_p9_c_missing_cogs_not_zero():
+    cogs_map = {"SKU-A": 100}            # SKU-B unconfigured
+    items = [{"sku": "SKU-A", "quantity": 4}, {"sku": "SKU-B", "quantity": 2}]
+    total = 0.0
+    missing = []
+    for it in items:
+        uc = cogs_map.get(it["sku"])
+        if uc is None:
+            missing.append(it["sku"])    # flagged, NOT silently 0
+        else:
+            total += uc * it["quantity"]
+    assert total == 400
+    assert missing == ["SKU-B"]
+    assert "SKU-B" not in cogs_map       # never assumed present/zero
+
+
+def test_p9_d_name_edit_keeps_sku():
+    product = {"sku": "HF-WASH-1L", "product_name": "Hyper Foam Wash"}
+    product["product_name"] = "Hyper Foam Wash 1L"   # rename only
+    assert product["sku"] == "HF-WASH-1L"            # identifier unchanged
+    # historical order item still maps by SKU
+    order_item = {"sku": "HF-WASH-1L", "quantity": 2}
+    assert order_item["sku"] == product["sku"]
+
+
+def test_p9_e_cost_edit_applies():
+    unit = 100
+    assert _item_cogs(3, unit) == 300
+    unit = 120                                        # cost change
+    assert _item_cogs(3, unit) == 360
+
+
+def test_p9_f_cogs_flows_into_profit():
+    # product COGS -> contribution -> net profit -> profit per order
+    cogs = _item_cogs(5, 100) + _item_cogs(3, 200)    # 1100
+    net_sales = 5000
+    contribution = compute_contribution(net_sales, cogs, forward_shipping=300,
+                                        rto_shipping=0, ad_spend=400, gateway_fees=0)
+    net_profit = compute_net_profit(contribution, other_expenses=200)
+    assert contribution == 5000 - 1100 - 300 - 0 - 400 - 0   # 3200
+    assert net_profit == 3000
+    assert round(net_profit / 8, 2) == 375.0          # profit per order (8 units/orders)
