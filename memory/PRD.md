@@ -48,6 +48,8 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
   - AI Analysis report + AI Q&A chat grounded only in real data. Filters: source/partner + date ranges + search. Editable/deletable persistent table.
 - Data model: expenses{date,description,amount,category,subcategory,source_type,paid_by,notes,ai_category,ai_confidence,expense_type,created_at,updated_at}; partners{name}.
 - Tested: 24/24 backend + full frontend E2E, 100%. Sample files at /app/sample_data/.
+- Import Replace Mode (2026-08): /api/expenses/import accepts mode=append|replace; replace drops previously-imported rows of the same sheet type (keyed on source_file, preserving manually-added rows) so re-uploads update instead of duplicating. UI checkbox "Replace existing imported rows".
+- Monthly Trends (2026-08): /api/expenses/trends returns month-by-month Total/Marketing/Shipping/Inventory; UI shows a "Monthly Spend Trend" line chart. Both tested 100%.
 
 ## Personas
 - ShineClub owner/ops (admin): view reconciled data, verify schema correctness

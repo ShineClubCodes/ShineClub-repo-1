@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger,
 } from "@/components/ui/dialog";
@@ -17,7 +18,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
-import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
+import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, LineChart, Line, XAxis, YAxis, CartesianGrid, Legend } from "recharts";
 import {
   Plus, Upload, Sparkles, Loader2, Trash2, Search, AlertTriangle, Repeat, Send,
 } from "lucide-react";
@@ -76,6 +77,10 @@ export default function ExpenseTracker() {
   const { data: stats } = useQuery({
     queryKey: ["expense-stats", params],
     queryFn: async () => (await api.get("/expenses/stats", { params })).data,
+  });
+  const { data: trends = [] } = useQuery({
+    queryKey: ["expense-trends", params],
+    queryFn: async () => (await api.get("/expenses/trends", { params })).data.months,
   });
 
   const invalidate = () => {
@@ -208,6 +213,9 @@ export default function ExpenseTracker() {
         </Card>
       </div>
 
+      {/* monthly trends */}
+      <MonthlyTrends data={trends} />
+
       {/* recurring + duplicates */}
       {(stats?.recurring?.length > 0 || stats?.duplicates?.length > 0) && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -325,6 +333,30 @@ export default function ExpenseTracker() {
   );
 }
 
+function MonthlyTrends({ data }) {
+  if (!data || data.length === 0) return null;
+  return (
+    <Card className="p-5 bg-[#141821] border-white/5" data-testid="monthly-trends">
+      <p className="text-sm font-medium mb-4 text-slate-200">Monthly Spend Trend</p>
+      <div className="h-64">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={data} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" />
+            <XAxis dataKey="month" stroke="#64748b" fontSize={12} />
+            <YAxis stroke="#64748b" fontSize={12} tickFormatter={(v) => `₹${Math.round(v / 1000)}k`} />
+            <Tooltip formatter={(v) => inr(v)} contentStyle={{ background: "#0f1219", border: "1px solid #ffffff20", borderRadius: 8 }} />
+            <Legend wrapperStyle={{ fontSize: 12 }} />
+            <Line type="monotone" dataKey="total" name="Total" stroke="#fbbf24" strokeWidth={2} dot={false} />
+            <Line type="monotone" dataKey="marketing" name="Marketing" stroke="#34d399" strokeWidth={2} dot={false} />
+            <Line type="monotone" dataKey="shipping" name="Shipping" stroke="#60a5fa" strokeWidth={2} dot={false} />
+            <Line type="monotone" dataKey="inventory" name="Inventory" stroke="#f472b6" strokeWidth={2} dot={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    </Card>
+  );
+}
+
 function AddExpenseDialog({ partners, onDone }) {
   const [date, setDate] = useState("");
   const [description, setDescription] = useState("");
@@ -380,25 +412,37 @@ function AddExpenseDialog({ partners, onDone }) {
 
 function ImportDialog({ onDone }) {
   const [file, setFile] = useState(null);
+  const [replace, setReplace] = useState(false);
   const imp = useMutation({
     mutationFn: async () => {
       const fd = new FormData();
       fd.append("file", file);
+      fd.append("mode", replace ? "replace" : "append");
       return (await api.post("/expenses/import", fd, { headers: { "Content-Type": "multipart/form-data" } })).data;
     },
-    onSuccess: (d) => { toast.success(`Imported ${d.inserted} expenses (${d.file_type}) — AI categorised`); onDone(); },
+    onSuccess: (d) => {
+      toast.success(`Imported ${d.inserted} expenses (${d.file_type})${d.replaced ? `, replaced ${d.replaced}` : ""} — AI categorised`);
+      onDone();
+    },
     onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)),
   });
   return (
     <DialogContent className="bg-[#141821] border-white/10 text-slate-100">
       <DialogHeader><DialogTitle>Import Excel / CSV</DialogTitle></DialogHeader>
-      <div className="space-y-3">
+      <div className="space-y-4">
         <p className="text-sm text-slate-400">Upload a company-account sheet or a two-partner (Hamza/Abdullah) sheet. Categories are normalised by AI on import.</p>
         <Input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => setFile(e.target.files[0])} className="bg-[#0f1219] border-white/10" data-testid="import-file" />
+        <label className="flex items-start gap-2.5 cursor-pointer">
+          <Checkbox checked={replace} onCheckedChange={(v) => setReplace(!!v)} data-testid="import-replace" className="mt-0.5" />
+          <span className="text-sm text-slate-300">
+            Replace existing imported rows
+            <span className="block text-xs text-slate-500">Removes previously imported rows of this sheet type (company or partner) before importing, so re-uploading updates instead of duplicating. Manually added expenses are kept.</span>
+          </span>
+        </label>
       </div>
       <DialogFooter>
         <Button disabled={!file || imp.isPending} onClick={() => imp.mutate()} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="import-submit">
-          {imp.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />} Import & Categorise
+          {imp.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />} {replace ? "Replace & Import" : "Import & Categorise"}
         </Button>
       </DialogFooter>
     </DialogContent>

@@ -19,7 +19,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, Body, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Body, UploadFile, File, Form
 from pydantic import BaseModel
 
 from database import db, now_iso, to_oid
@@ -285,7 +285,8 @@ def _find_col(cols, *needles):
 
 
 @expenses_router.post("/import")
-async def import_expenses(file: UploadFile = File(...), user=Depends(get_current_user)):
+async def import_expenses(file: UploadFile = File(...), mode: str = Form("append"),
+                          user=Depends(get_current_user)):
     content = await file.read()
     name = (file.filename or "").lower()
 
@@ -374,15 +375,25 @@ async def import_expenses(file: UploadFile = File(...), user=Depends(get_current
             "category": a["category"], "ai_category": a["category"],
             "ai_confidence": a["confidence"], "subcategory": a.get("subcategory"),
             "expense_type": a.get("expense_type", "operating"),
-            "source_file": file.filename, "created_at": now_iso(), "updated_at": now_iso(),
+            "source_file": file.filename, "imported": True,
+            "created_at": now_iso(), "updated_at": now_iso(),
         })
         docs.append(r)
+
+    # replace mode: drop previously-imported rows of the same source before inserting
+    replaced = 0
+    if mode == "replace":
+        target = "partner_personal" if is_partner_file else "company_account"
+        res = await db.expenses.delete_many(
+            {"source_type": target, "source_file": {"$exists": True}})
+        replaced = res.deleted_count
 
     await db.expenses.insert_many(docs)
     by_source = defaultdict(int)
     for d in docs:
         by_source[d["source_type"]] += 1
-    return {"ok": True, "inserted": len(docs), "file_type": "partner" if is_partner_file else "company",
+    return {"ok": True, "inserted": len(docs), "replaced": replaced, "mode": mode,
+            "file_type": "partner" if is_partner_file else "company",
             "by_source": dict(by_source)}
 
 
@@ -507,6 +518,37 @@ async def expense_stats(source_type: str = "all", paid_by: str = "all",
         "duplicates": duplicates[:20],
         "count": len(docs),
     }
+
+
+# --------------------------------------------------------------------------- #
+# Monthly trends
+# --------------------------------------------------------------------------- #
+@expenses_router.get("/trends")
+async def expense_trends(source_type: str = "all", paid_by: str = "all",
+                         start: str = None, end: str = None,
+                         user=Depends(get_current_user)):
+    q = _range_query(start, end, source_type, paid_by, None)
+    docs = await db.expenses.find(q).to_list(5000)
+    months = {}
+    for d in docs:
+        date = d.get("date")
+        if not date or len(str(date)) < 7:
+            continue
+        m = str(date)[:7]  # YYYY-MM
+        e = months.setdefault(m, {"total": 0.0, "Marketing & Advertising": 0.0,
+                                  "Shipping & Logistics": 0.0, "Inventory / Raw Material": 0.0})
+        amt = d.get("amount", 0)
+        e["total"] += amt
+        cat = d.get("category")
+        if cat in e:
+            e[cat] += amt
+    series = [{"month": m,
+               "total": round(v["total"], 2),
+               "marketing": round(v["Marketing & Advertising"], 2),
+               "shipping": round(v["Shipping & Logistics"], 2),
+               "inventory": round(v["Inventory / Raw Material"], 2)}
+              for m, v in sorted(months.items())]
+    return {"months": series}
 
 
 # --------------------------------------------------------------------------- #

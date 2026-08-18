@@ -1,0 +1,23 @@
+{
+  "summary": "Tested new features: Import replace mode + Monthly trends. Backend: 5/5 new tests pass. Verified /api/expenses count stays at 109 after mode=replace re-import (inserted=84, replaced=84), partner rows untouched, manual (source_file-less) expenses preserved, and mode=append adds +84 rows correctly. Trends endpoint returns properly shaped, sorted-ascending months with total/marketing/shipping/inventory and respects source_type filter. Frontend: MonthlyTrends chart (data-testid monthly-trends) renders as a recharts LineChart with 4 lines (Total/Marketing/Shipping/Inventory) and month labels 2026-05..2026-07. Import dialog exposes 'Replace existing imported rows' checkbox (data-testid import-replace); toggling it flips submit button label from 'Import & Categorise' to 'Replace & Import'. DB restored to clean 109-row baseline (25 partner + 84 company).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_new_features.py",
+    "/app/test_reports/pytest/new_features_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "expenses.py is 687 lines — consider splitting (imports, stats, trends, AI) into modules once it grows further.",
+    "The replace-mode delete filter uses {source_file: {$exists: true}} — correct and safely excludes manually-added rows. Nice.",
+    "expense_trends computes categories via string match against 3 hard-coded names; if categories get renamed the trends silently zero out. Consider driving from constants."
+  ],
+  "updated_files": ["/app/backend/tests/test_new_features.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026",
+  "seed_data_creation": "None; used existing 109-row imported dataset. Append test restored via replace at teardown.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "DB currently at clean baseline (109 expenses: 25 partner_personal + 84 company_account, all with source_file). Regression tests in /app/backend/tests/test_expenses.py; new-feature tests in /app/backend/tests/test_new_features.py. Use env REACT_APP_BACKEND_URL from /app/frontend/.env when running pytest.",
+  "rca of the issue": "N/A — no issues found."
+}
