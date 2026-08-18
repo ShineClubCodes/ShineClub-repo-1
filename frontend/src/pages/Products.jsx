@@ -13,6 +13,26 @@ import { Loader2, Pencil, Package, Search, TriangleAlert } from "lucide-react";
 const inr = (n) => (n === null || n === undefined) ? null : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const NA = <span className="text-slate-600 italic">Not configured</span>;
 
+function CogsCell({ product }) {
+  const qc = useQueryClient();
+  const [val, setVal] = useState(product.unit_cogs ?? "");
+  const [dirty, setDirty] = useState(false);
+  const save = useMutation({
+    mutationFn: async () => (await api.post("/finance/cogs", { sku: product.product_id, product_name: product.name, unit_cogs: val === "" ? null : parseFloat(val) })).data,
+    onSuccess: () => { toast.success(`Unit COGS saved for ${product.name}`); setDirty(false); qc.invalidateQueries({ queryKey: ["products"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); qc.invalidateQueries({ queryKey: ["fin-cogs"] }); },
+    onError: (e) => toast.error(e.response?.data?.detail || "Save failed"),
+  });
+  return (
+    <div className="flex items-center gap-1">
+      <span className="text-slate-500 text-xs">₹</span>
+      <Input type="number" value={val} onChange={(e) => { setVal(e.target.value); setDirty(true); }}
+        onKeyDown={(e) => { if (e.key === "Enter" && dirty) save.mutate(); }}
+        placeholder="Enter cost" className="h-7 w-24 bg-[#0f1219] border-white/10 text-xs tabular-nums" data-testid={`product-cogs-input-${product.product_id}`} />
+      {dirty && <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending} className="h-7 px-2 bg-amber-400 text-black hover:bg-amber-300" data-testid={`product-cogs-inline-save-${product.product_id}`}>{save.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "✓"}</Button>}
+    </div>
+  );
+}
+
 function Sum({ l, v, accent }) {
   return (
     <Card className={`p-4 border-white/5 ${accent ? "bg-amber-400/[0.06]" : "bg-[#141821]"}`}>
@@ -82,7 +102,7 @@ export default function Products() {
                   <TableRow key={p.product_id} className="border-white/5 text-sm" data-testid={`product-row-${p.product_id}`}>
                     <TableCell className="text-slate-200 max-w-[240px]">{p.name}{p.name_variants && <span title={`Name variants: ${p.name_variants.join(", ")}`} className="ml-1 text-[10px] text-amber-400/70">⚑</span>}</TableCell>
                     <TableCell className="text-slate-500 font-mono text-xs">{p.sku || <span className="text-amber-400/70">no-sku</span>}</TableCell>
-                    <TableCell className="tabular-nums">{p.unit_cogs == null ? NA : inr(p.unit_cogs)}</TableCell>
+                    <TableCell className="tabular-nums"><CogsCell product={p} /></TableCell>
                     <TableCell className="tabular-nums">{p.units_sold}</TableCell>
                     <TableCell className="tabular-nums text-slate-300">{inr(p.revenue)}</TableCell>
                     <TableCell className="tabular-nums">{p.total_cogs == null ? NA : inr(p.total_cogs)}</TableCell>
