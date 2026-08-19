@@ -1,0 +1,42 @@
+{
+  "summary": "Iteration 28 — Light-theme accessibility/contrast audit. Backend regression 4/4 pass (dashboard KPIs, finance report, finance products, meta dashboard — all values within iteration_27 baselines: shipped_orders=789, net_revenue=₹3,67,288, total_shipments=959, rto=21.17%, cogs=₹1,95,801, net_sales=₹7,42,424, freight_gst=0, 5 products, GlideWash cogs_status='missing', meta base_ad_spend=₹1,94,503 base + tax). Light theme RENDERS correctly on every main screen (Login, Dashboard, Financials, Products, Meta Ads, Shiprocket, Expenses, AI Analyst, Order Reconciliation) — no white-on-white and body text/KPIs/tables are legible. HOWEVER a programmatic WCAG scan on every screen surfaced several inline alert banners whose text color was NOT remapped by the light-theme override and are effectively invisible on white (contrast 1.14–1.67).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Dashboard alert banner ('Data Quality: 789 of 789 shipped orders have commercial value…')", "issue": "Uses class 'text-amber-300/90' — contrast ratio 1.32 vs white bg (near-invisible amber-on-white). WCAG AA needs ≥4.5.", "selector": ".text-xs.text-amber-300\\/90", "priority": "HIGH"},
+      {"component": "Financials 'PARTIALLY RECONCILED' banner", "issue": "Uses text-amber-200 (rgb 253,230,138) — contrast 1.14 vs white. Effectively unreadable.", "selector": "border-amber-500/25 .text-amber-200", "priority": "HIGH"},
+      {"component": "Products 'COGS incomplete — 1 product(s) / 1 unit(s) have no manual cogs' banner", "issue": "text-amber-200 on white — contrast 1.14. Unreadable.", "selector": ".border-amber-500\\/25.bg-amber-500\\/\\[0\\.08\\]", "priority": "HIGH"},
+      {"component": "Products variant flag icon ⚑", "issue": "text-amber-400/70 (rgba 251,191,36,0.7) contrast 1.67 vs white — barely visible flag glyph.", "selector": "span.text-amber-400\\/70", "priority": "MEDIUM"},
+      {"component": "Meta Ads 'Reconnect Meta required — access token has expired' banner", "issue": "text-red-200 (rgb 254,202,202) contrast 1.33 vs white — near-invisible red warning.", "selector": ".text-red-200", "priority": "HIGH"},
+      {"component": "Order Reconciliation 'Financial Value Reconciliation (both Shopify + Shiprocket)' header + 'Re-run enrichment' button + '✓ All shipped orders have a reconciled financial value…' subtext", "issue": "All use text-amber-200 (contrast 1.25). Entire panel header row and CTA button label are near-invisible on white.", "selector": ".text-amber-200", "priority": "HIGH"},
+      {"component": "Expenses chart legend (Recharts)", "issue": "Legend labels use raw tailwind palette (rgb 244,114,182 pink; 52,211,153 emerald; 96,165,250 blue; 251,191,36 amber) with contrast 1.67–2.65 vs white — borderline for AA text (colored dots are fine, but the accompanying text labels fail).", "selector": ".recharts-legend-item-text", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "All (charts)", "issues": ["Recurring Recharts warning 'width(-1)/height(-1)' still present (~20+ occurrences on Dashboard init). Same non-blocking issue noted in iteration_27 — parent container lacks bounded min-height on first paint."]},
+      {"screen": "Pre-login network", "issues": ["Two 401s at page load (likely /api/auth/me before session exists) — not user-visible but noisy in console."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter28_regression.py",
+    "/app/test_reports/pytest/iter28_results.xml"
+  ],
+  "action_items": [
+    "Extend the LIGHT THEME override in /app/frontend/src/index.css to REMAP the still-referenced light-tint tailwind classes used across alert banners: text-amber-200, text-amber-300, text-amber-400/70, text-red-200, text-red-300 → their AA-safe dark equivalents (e.g. amber #b45309, red #b91c1c). Currently only text-slate-* and text-*-300/-400 in the base tokens were flipped; the -200/-100 shades on light bg remain unreadable.",
+    "Also remap Recharts .recharts-legend-item-text default palette (or force darker series colors on light theme) so category-legend labels reach ≥3.0 contrast.",
+    "(Optional, carry-over from iter27) suppress Recharts width(-1)/height(-1) console spam by giving ResponsiveContainer parents a min-height on first paint.",
+    "(Optional) verify Products edit-COGS button carries a data-testid — automated scan found 0 elements matching common selectors (button:has-text('Edit'), [data-testid^='edit-cogs']). Existing feature likely uses icon-only trigger; add data-testid=\"edit-cogs-<sku>\" for testability."
+  ],
+  "critical_code_review_comments": [
+    "Light-theme override in index.css should not rely on remapping only the *300/*400 shades; alert panels in the codebase use text-amber-200/text-red-200 directly (utility class in JSX), which the override missed. Prefer either (a) globally remapping the 100/200 shades too, or (b) refactoring those inline banners to semantic classes (e.g. .alert-warning) that the theme controls.",
+    "Sidebar 'Products' still appears twice in the left nav (top-level nav-products + Sales section) — same UX polish item flagged in iter27."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter28_regression.py"],
+  "success_rate": {"backend": "100% (4/4)", "frontend": "70% — theme applied correctly & all screens navigable, but 6 low-contrast alert-banner classes remain unreadable"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026",
+  "seed_data_creation": "None. Read-only regression + visual scan. No POST /api/sync/all.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Regression file: /app/backend/tests/test_iter28_regression.py. Backend baselines unchanged from iter27. The remaining light-theme readability gaps are limited to 5 specific utility classes (text-amber-100/200/300, text-amber-400/70, text-red-100/200/300) used in alert banners on Dashboard/Financials/Products/Meta/Reconciliation — once those are remapped in index.css the audit passes. Selected date-range chip highlight IS visually obvious in screenshot (yellow-filled 'All Time' vs ghost chips). Login page renders perfectly. Products edit-COGS dialog trigger not found via generic selectors — needs data-testid.",
+  "rca_of_the_issue": "The light-theme override block in index.css remaps text-slate-* and the -300/-400 shades of semantic colors, but MANY alert banners in the JSX use the -200 shade directly (e.g. `text-amber-200`, `text-red-200`). On the old dark theme those light tints were readable on dark backgrounds; on the new white surface they collapse to ~1.14–1.33 contrast. Fix: append utility overrides like `.text-amber-200{color:#b45309!important}` `.text-amber-300{color:#b45309!important}` `.text-red-200,.text-red-300{color:#b91c1c!important}` inside the light-theme block, OR audit JSX to use semantic classes."
+}

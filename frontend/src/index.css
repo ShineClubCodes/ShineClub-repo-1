@@ -236,35 +236,38 @@ html, body, #root {
 .bg-\[\#0f1219\] { background-color: #f1f2f5 !important; }
 
 /* translucent white/near-black helpers */
-.bg-white\/5  { background-color: rgba(15, 23, 42, 0.035) !important; }
-.bg-white\/10 { background-color: rgba(15, 23, 42, 0.06) !important; }
+.bg-white\/5  { background-color: rgba(15, 23, 42, 0.05) !important; }
+.bg-white\/10 { background-color: rgba(15, 23, 42, 0.08) !important; }
 .hover\:bg-white\/5:hover  { background-color: rgba(15, 23, 42, 0.05) !important; }
 .hover\:bg-white\/10:hover { background-color: rgba(15, 23, 42, 0.08) !important; }
 .bg-black\/50, .bg-black\/60 { background-color: rgba(15, 23, 42, 0.28) !important; }
 
-/* --- Borders ---------------------------------------------------- */
-.border-white\/5  { border-color: rgba(15, 23, 42, 0.08) !important; }
-.border-white\/10 { border-color: rgba(15, 23, 42, 0.10) !important; }
-.divide-white\/5 > * + * { border-color: rgba(15, 23, 42, 0.08) !important; }
+/* --- Borders (clear structure, still subtle) -------------------- */
+.border-white\/5  { border-color: rgba(15, 23, 42, 0.11) !important; }
+.border-white\/10 { border-color: rgba(15, 23, 42, 0.15) !important; }
+.divide-white\/5 > * + * { border-color: rgba(15, 23, 42, 0.11) !important; }
 
-/* --- Text scale (body/muted) ----------------------------------- */
+/* --- Text scale (WCAG AA on white; muted but never faint) ------- */
 .text-slate-100 { color: #0f172a !important; }
 .text-slate-200 { color: #1e293b !important; }
 .text-slate-300 { color: #334155 !important; }
-.text-slate-400 { color: #64748b !important; }
-.text-slate-500 { color: #64748b !important; }
-.text-slate-600 { color: #94a3b8 !important; }
-.placeholder\:text-slate-500::placeholder { color: #94a3b8 !important; }
+.text-slate-400 { color: #475569 !important; }
+.text-slate-500 { color: #4b5563 !important; }
+.text-slate-600 { color: #64748b !important; }
+.placeholder\:text-slate-500::placeholder,
+input::placeholder, textarea::placeholder { color: #6b7280 !important; opacity: 1; }
 
-/* --- Semantic accents readable on white ------------------------ */
+/* --- Semantic accents: AA-legible on white --------------------- */
 .text-emerald-300 { color: #047857 !important; }
-.text-emerald-400 { color: #059669 !important; }
+.text-emerald-400 { color: #047857 !important; }
 .text-amber-300   { color: #b45309 !important; }
 .text-amber-400   { color: #b45309 !important; }
 .text-red-300     { color: #b91c1c !important; }
 .text-red-400     { color: #dc2626 !important; }
 .text-blue-300    { color: #1d4ed8 !important; }
+.text-blue-400    { color: #1d4ed8 !important; }
 .text-violet-300  { color: #6d28d9 !important; }
+.text-violet-400  { color: #6d28d9 !important; }
 
 /* --- Glass materials (nav + overlays) -------------------------- */
 aside {
@@ -305,3 +308,14 @@ header.backdrop-blur-xl, .backdrop-blur-xl {
     box-shadow: 0 8px 30px rgba(15, 23, 42, 0.12) !important;
     color: #0f172a !important;
 }
+
+/* --- AA fix: alert-banner light tints + opacity variants on white --- */
+.text-amber-100, .text-amber-200,
+.text-amber-300\/90, .text-amber-400\/70, .text-amber-400\/80 { color: #b45309 !important; }
+.text-red-100, .text-red-200, .text-red-300\/90 { color: #b91c1c !important; }
+.text-emerald-100, .text-emerald-200 { color: #047857 !important; }
+.text-blue-100, .text-blue-200 { color: #1d4ed8 !important; }
+.text-violet-100, .text-violet-200 { color: #6d28d9 !important; }
+.text-slate-100\/90, .text-slate-200\/90 { color: #1e293b !important; }
+/* Recharts legend labels: dark neutral so text is legible (colored dots keep meaning) */
+.recharts-legend-item-text { color: #334155 !important; }
