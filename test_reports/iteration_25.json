@@ -1,0 +1,24 @@
+{
+  "summary": "Verified Meta Ads sync accuracy fix end-to-end (backend API + live UI). All 6 iter25 live pytest tests pass and all 6 mocked lifecycle tests pass. Base Ad Spend now ₹1,64,826.20 (was ₹1,62,726.50 with old date_preset=maximum bug), today's spend ₹2,100 correctly included, reconciliation reconciled=true with discrepancy ₹0.00 vs Meta API. Tax applied once (18% => ₹29,669, Total ₹1,94,495 = base+tax). Idempotency confirmed (second sync: 0 new / 231 updated). Finance report base_ad_spend matches Meta dashboard exactly. Token status correctly reports non-expired (needs_reauth=false, no red reauth banner). Regression /api/dashboard shipment_cost / rto structure intact.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_meta_sync_iter25.py",
+    "/app/backend/tests/test_meta_sync_lifecycle.py",
+    "/app/test_reports/pytest/iter25.xml",
+    "/app/test_reports/iter25_meta_ui.png"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "OLD file /app/backend/tests/test_meta_ads.py contains stale hardcoded expectations (base 162717.7, sr orders 373, cac 514.76) from pre-Phase 18/19; recommend removing or updating so future CI does not show false regressions.",
+    "Recharts container warnings (width -1 / height -1) appear on Dashboard/Meta pages — cosmetic only, but should be fixed with minWidth/minHeight to silence noisy console warnings."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (12/12: 6 live iter25 + 6 mocked lifecycle)", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (admin)",
+  "seed_data_creation": "None. Used live Meta account act_1654990535644870.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Live values drift upward through the day as Meta accrues today's spend. Assert base_ad_spend > 163000 and reconciled=true, not an exact number. Second sync currently shows 0 new / 231 updated (idempotent). Iter25 live test file is the reusable regression: /app/backend/tests/test_meta_sync_iter25.py.",
+  "rca of the issue": "Root cause: previous _run_sync() used date_preset=maximum on Graph /insights, which per Meta docs uses account-level windowing that excludes today's partial-day rows in the ad-account timezone. Fix (verified) builds explicit time_range {since=account created_time in ad-account TZ, until=today in Asia/Kolkata} so today's ad-level rows are fetched. Reconciliation now cross-checks account-level /insights spend vs sum(db.meta_insights.spend) on the same date window; tolerance = max(1.0, 0.5% of api spend). Tax comparison uses BASE spend (not base+18%), preventing false mismatch. UI Sync Reconciliation card renders records_fetched/inserted/updated and Meta-vs-DB spend with Reconciled badge."
+}

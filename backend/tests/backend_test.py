@@ -3,7 +3,7 @@ import os
 import pytest
 import requests
 
-BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://profit-engine-271.preview.emergentagent.com").rstrip("/")
+BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://sync-orchestrator-4.preview.emergentagent.com").rstrip("/")
 API = f"{BASE_URL}/api"
 
 ADMIN_EMAIL = "shop.shineclub@gmail.com"
@@ -195,7 +195,7 @@ def test_sheets_callback_error_redirects_gracefully():
     assert r.status_code == 307, r.status_code
     loc = r.headers.get("location", "")
     assert "sheets=error" in loc, loc
-    assert loc.startswith("https://profit-engine-271.preview.emergentagent.com"), loc
+    assert loc.startswith("https://sync-orchestrator-4.preview.emergentagent.com"), loc
 
 
 def test_sheets_callback_unknown_state_no_error():

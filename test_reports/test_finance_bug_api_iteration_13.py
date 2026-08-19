@@ -10,7 +10,7 @@ import requests
 
 
 ROOT = Path("/app")
-BASE = os.environ.get("TEST_BASE_URL", "https://profit-engine-271.preview.emergentagent.com").rstrip("/")
+BASE = os.environ.get("TEST_BASE_URL", "https://sync-orchestrator-4.preview.emergentagent.com").rstrip("/")
 API = f"{BASE}/api"
 EMAIL = "shop.shineclub@gmail.com"
 PASSWORD = "ShineClub@2026"

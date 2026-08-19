@@ -127,9 +127,34 @@ export default function MetaAds() {
               </div>
             </div>
             {(syncing || prog.finished) && (
-              <p className={`mt-3 text-xs ${prog.status === "failed" ? "text-red-400" : prog.status === "partial" ? "text-amber-400" : "text-slate-400"}`} data-testid="meta-sync-message">{prog.message}</p>
+              <p className={`mt-3 text-xs ${prog.status === "failed" ? "text-red-400" : prog.status === "partial" ? "text-amber-400" : prog.status === "reconcile_required" ? "text-amber-400" : "text-slate-400"}`} data-testid="meta-sync-message">{prog.message}</p>
             )}
           </Card>
+
+          {/* Sync reconciliation — honest status (#11/#12) */}
+          {status?.reconciliation && (
+            <Card className="bg-[#141821] border-white/5 p-5" data-testid="meta-reconciliation-card">
+              <div className="flex items-center gap-2 mb-3">
+                <p className="text-sm font-medium text-slate-200">Sync Reconciliation</p>
+                {status.reconciliation.reconciled
+                  ? <Badge variant="outline" className="bg-emerald-500/15 text-emerald-300 border-emerald-500/25" data-testid="meta-recon-badge">Reconciled ✓</Badge>
+                  : <Badge variant="outline" className="bg-amber-500/15 text-amber-300 border-amber-500/25" data-testid="meta-recon-badge">Reconciliation required</Badge>}
+                {status.last_successful_sync_at && <span className="text-[11px] text-slate-500">Last successful sync {new Date(status.last_successful_sync_at).toLocaleString()}</span>}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                <div data-testid="meta-recon-api"><p className="text-slate-500">Meta API spend</p><p className="text-slate-100 font-semibold tabular-nums mt-0.5">{inr2(status.reconciliation.meta_api_spend)}</p></div>
+                <div data-testid="meta-recon-db"><p className="text-slate-500">Database spend</p><p className="text-slate-100 font-semibold tabular-nums mt-0.5">{inr2(status.reconciliation.db_spend)}</p></div>
+                <div data-testid="meta-recon-diff"><p className="text-slate-500">Discrepancy</p><p className={`font-semibold tabular-nums mt-0.5 ${status.reconciliation.reconciled ? "text-emerald-300" : "text-amber-300"}`}>{inr2(status.reconciliation.discrepancy)}</p></div>
+                <div data-testid="meta-recon-fetched"><p className="text-slate-500">Records fetched</p><p className="text-slate-100 font-semibold tabular-nums mt-0.5">{num(status.reconciliation.records_fetched)}</p></div>
+                <div data-testid="meta-recon-inserted"><p className="text-slate-500">Inserted</p><p className="text-slate-100 font-semibold tabular-nums mt-0.5">{num(status.reconciliation.records_inserted)}</p></div>
+                <div data-testid="meta-recon-updated"><p className="text-slate-500">Updated</p><p className="text-slate-100 font-semibold tabular-nums mt-0.5">{num(status.reconciliation.records_updated)}</p></div>
+              </div>
+              {status.reconciliation.date_range && (
+                <p className="text-[11px] text-slate-500 mt-3 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                  Range {status.reconciliation.date_range.since} → {status.reconciliation.date_range.until} (ad account timezone, includes today). Base Ad Spend reconciles against Meta API account-level spend within tolerance; tax is applied once on top.</p>
+              )}
+            </Card>
+          )}
 
           {/* Tax setting */}
           <Card className="bg-[#141821] border-white/5 p-5" data-testid="meta-tax-settings">

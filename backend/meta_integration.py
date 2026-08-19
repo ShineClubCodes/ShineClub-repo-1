@@ -12,6 +12,7 @@ import json
 import asyncio
 import logging
 from datetime import datetime, timezone, date, timedelta
+from zoneinfo import ZoneInfo
 from collections import defaultdict
 
 import httpx
@@ -148,10 +149,12 @@ async def status(user=Depends(get_current_user)):
     token_days = None
     token_alert = None
     if exp:
-        token_days = round((datetime.fromtimestamp(exp, tz=timezone.utc) - datetime.now(timezone.utc)).total_seconds() / 86400, 1)
-        if token_days <= 0:
+        secs_left = (datetime.fromtimestamp(exp, tz=timezone.utc) - datetime.now(timezone.utc)).total_seconds()
+        token_days = round(secs_left / 86400, 2)
+        # Only flag "expired" when the token is genuinely past expiry (not merely rounding to 0 days).
+        if secs_left <= 0:
             token_alert = "expired"
-        elif token_days <= 7:
+        elif secs_left <= 7 * 86400:
             token_alert = "expiring_soon"
     needs_reauth = bool(cfg.get("needs_reauth")) or token_alert == "expired"
     # Also derive from the last persisted sync error/message (so an already-failed expired-token
@@ -166,7 +169,9 @@ async def status(user=Depends(get_current_user)):
     return {"status": cfg.get("status", "not_connected"), "account_name": cfg.get("account_name"),
             "ad_account_id": cfg.get("ad_account_id"), "currency": cfg.get("currency"),
             "tax_rate": cfg.get("tax_rate", 18.0), "last_synced_at": cfg.get("last_synced_at"),
+            "last_successful_sync_at": cfg.get("last_successful_sync_at"),
             "insight_count": n, "sync": cfg.get("sync") or {"running": False},
+            "reconciliation": cfg.get("reconciliation"),
             "needs_reauth": needs_reauth, "token_status": cfg.get("token_status"),
             "last_sync_error": cfg.get("last_sync_error"),
             "token_expires_at": exp, "token_days_left": token_days, "token_alert": token_alert}
@@ -188,20 +193,50 @@ async def settings(payload: dict = Body(...), user=Depends(get_current_user)):
 
 
 # --------------------------------------------------------------------------- #
+def _today_in_tz(tz_name):
+    """Today's date in the ad account's reporting timezone (so today's partial spend is never
+    excluded by a UTC boundary)."""
+    try:
+        return datetime.now(ZoneInfo(tz_name)).date()
+    except Exception:
+        return datetime.now(timezone.utc).date()
+
+
 async def _run_sync():
     cfg = await _get_config()
     token = _dec(cfg["token_enc"])
     acc = cfg["ad_account_id"]
-    processed = failed = 0
+    processed = failed = inserted = updated = 0
     errors = []
-    await _set_progress(running=True, finished=False, phase="insights", message="Fetching Meta Ads insights…", status=None)
+    api_spend_total = db_spend_total = None
+    time_range = None
+    reconciled = False
+    await _set_progress(running=True, finished=False, phase="insights",
+                        message="Fetching Meta Ads insights…", status=None,
+                        records_fetched=0, records_inserted=0, records_updated=0)
     try:
+        # Window is anchored to the AD ACCOUNT's reporting timezone and runs THROUGH TODAY.
+        # date_preset=maximum was excluding today's (partially accumulated) spend — the root cause
+        # of the discrepancy vs Meta Ads Manager. An explicit time_range fixes this and, together
+        # with the idempotent upsert on (account|ad|date), lets re-syncs UPDATE today's row as it grows.
+        acct = await _graph(f"/act_{acc}", {"fields": "created_time,timezone_name,currency"}, token)
+        tz_name = acct.get("timezone_name") or cfg.get("timezone") or "Asia/Kolkata"
+        until = _today_in_tz(tz_name)
+        created = (acct.get("created_time") or "")[:10]
+        try:
+            since = date.fromisoformat(created) if created else (until - timedelta(days=1200))
+        except Exception:
+            since = until - timedelta(days=1200)
+        time_range = {"since": since.isoformat(), "until": until.isoformat()}
+
         fields = ("date_start,date_stop,account_id,campaign_id,campaign_name,adset_id,adset_name,"
                   "ad_id,ad_name,spend,impressions,reach,frequency,inline_link_clicks,ctr,cpc,cpm,"
                   "actions,action_values")
-        params = {"fields": fields, "level": "ad", "date_preset": "maximum",
-                  "time_increment": "1", "limit": 200}
+        params = {"fields": fields, "level": "ad", "time_range": json.dumps(time_range),
+                  "time_increment": "1", "limit": 500}
         rows = await _all_pages(f"/act_{acc}/insights", params, token)
+        await _set_progress(phase="persist", message=f"Fetched {len(rows)} daily ad rows…",
+                            records_fetched=len(rows))
         for r in rows:
             processed += 1
             try:
@@ -223,23 +258,54 @@ async def _run_sync():
                     "purchase_value": _action_val(r.get("action_values"), True),
                     "currency": cfg.get("currency"), "updated_at": now_iso(),
                 }
-                await db.meta_insights.update_one(
+                res = await db.meta_insights.update_one(
                     {"source_system": "meta_ads", "external_id": ext},
                     {"$set": doc, "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+                if res.upserted_id is not None:
+                    inserted += 1
+                elif res.modified_count:
+                    updated += 1
             except Exception as e:
                 failed += 1
                 errors.append(f"row {r.get('ad_id')}: {e}")
         status_val = "success" if not failed else "partial"
+
+        # --- Automated reconciliation (#12): authoritative account-level spend vs persisted DB spend
+        # over the SAME window. If they diverge beyond tolerance, flag reconciliation_required instead
+        # of silently presenting stale/partial data.
+        await _set_progress(phase="reconcile", message="Reconciling Meta spend…")
+        try:
+            acct_ins = await _graph(
+                f"/act_{acc}/insights",
+                {"fields": "spend", "level": "account", "time_range": json.dumps(time_range)}, token)
+            data = acct_ins.get("data") or [{}]
+            api_spend_total = round(_num((data[0] or {}).get("spend")), 2)
+        except Exception as e:
+            errors.append(f"reconcile api fetch: {e}")
+        db_rows = await db.meta_insights.find(
+            {"source_system": "meta_ads",
+             "date": {"$gte": since.isoformat(), "$lte": until.isoformat()}},
+            {"_id": 0, "spend": 1}).to_list(200000)
+        db_spend_total = round(sum(x.get("spend") or 0 for x in db_rows), 2)
+        if api_spend_total is not None:
+            diff = round(abs(api_spend_total - db_spend_total), 2)
+            tol = max(1.0, round(api_spend_total * 0.005, 2))
+            reconciled = diff <= tol
+            if not reconciled and status_val == "success":
+                status_val = "reconcile_required"
+                errors.append(
+                    f"reconciliation mismatch: Meta API ₹{api_spend_total} vs DB ₹{db_spend_total} (diff ₹{diff}, tol ₹{tol})")
     except Exception as e:
         status_val = "failed"
         errors.append(str(e))
         logger.error(f"Meta sync failed: {e}")
 
     set_fields = {"status": "connected", "updated_at": now_iso()}
-    if status_val in ("success", "partial"):
+    if status_val in ("success", "partial", "reconcile_required"):
         set_fields["last_synced_at"] = now_iso()
         set_fields["needs_reauth"] = False
-        set_fields["last_sync_error"] = None
+        set_fields["last_sync_error"] = None if status_val != "reconcile_required" else (errors[-1] if errors else None)
+        set_fields["last_successful_sync_at"] = now_iso() if status_val in ("success", "partial") else cfg.get("last_successful_sync_at")
     else:
         # Detect an expired/invalid access token → surface a clear "Reconnect Meta" state.
         # Historical Meta insights are NEVER deleted (idempotent upsert), so they are preserved.
@@ -249,15 +315,30 @@ async def _run_sync():
             set_fields["needs_reauth"] = True
             set_fields["token_status"] = "expired"
         set_fields["last_sync_error"] = (errors[0] if errors else "unknown error")
+    set_fields["reconciliation"] = {
+        "meta_api_spend": api_spend_total, "db_spend": db_spend_total,
+        "records_fetched": processed, "records_inserted": inserted, "records_updated": updated,
+        "date_range": time_range, "reconciled": reconciled,
+        "discrepancy": (round(abs((api_spend_total or 0) - (db_spend_total or 0)), 2)
+                        if api_spend_total is not None and db_spend_total is not None else None),
+        "checked_at": now_iso(),
+    }
     await db.meta_config.update_one({"_id": CONFIG_ID}, {"$set": set_fields})
     total = await db.meta_insights.count_documents({"source_system": "meta_ads"})
     if status_val == "failed":
         msg = f"Meta sync FAILED — {errors[0] if errors else 'unknown error'}"
+    elif status_val == "reconcile_required":
+        msg = (f"Meta sync RECONCILIATION REQUIRED — Meta API ₹{api_spend_total} vs DB ₹{db_spend_total}. "
+               f"{inserted} inserted / {updated} updated.")
     elif failed:
-        msg = f"Meta sync PARTIAL — {processed - failed} rows imported, {failed} failed. {total} total records."
+        msg = (f"Meta sync PARTIAL — {processed - failed} rows imported, {failed} failed. "
+               f"{inserted} inserted / {updated} updated. {total} total records.")
     else:
-        msg = f"Meta Ads sync complete — {processed} daily rows imported, {total} total records."
-    await _set_progress(running=False, finished=True, phase="done", message=msg, status=status_val)
+        msg = (f"Meta Ads sync complete — {processed} daily ad rows ({inserted} new / {updated} updated). "
+               f"Base spend ₹{db_spend_total}. {total} total records.")
+    await _set_progress(running=False, finished=True, phase="done", message=msg, status=status_val,
+                        records_fetched=processed, records_inserted=inserted, records_updated=updated,
+                        meta_api_spend=api_spend_total, db_spend=db_spend_total, reconciled=reconciled)
 
 
 @meta_router.post("/sync")
@@ -346,6 +427,7 @@ async def dashboard(start: str = None, end: str = None, user=Depends(get_current
     return {
         "connected": connected, "tax_rate": tax_rate,
         "base_ad_spend": base_spend, "tax_amount": tax_amount, "total_ad_cost": total_ad_cost,
+        "reconciliation": (cfg or {}).get("reconciliation"),
         "today_spend": _spend_between(rows, iso(today), iso(today)),
         "week_spend": _spend_between(rows, iso(wk), iso(today)),
         "month_spend": _spend_between(rows, iso(m0), iso(today)),
