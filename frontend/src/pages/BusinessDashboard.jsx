@@ -172,14 +172,14 @@ export default function BusinessDashboard() {
         <>
           {/* EXECUTIVE */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" data-testid="exec-grid">
-            <Stat l="Total Orders" v={cnt(k.total_orders)} testid="kpi-total_orders" />
+            <Stat l="Shipped Orders" v={cnt(pop?.population?.shipped_orders ?? k.total_orders)} accent testid="kpi-total_orders" />
             <Stat l="Quantity Sold" v={cnt(k.total_quantity)} testid="kpi-total_quantity" />
             <Stat l="Net Revenue" v={money(k.net_revenue)} accent testid="kpi-net_revenue" />
             <Stat l="Money Received" v={money(k.money_received)} accent testid="kpi-money_received" />
             <Stat l="To Be Received" v={money(k.money_to_be_received)} accent testid="kpi-money_to_be_received" />
             <Stat l="Total Shipping Cost" v={money(k.total_shipping)} na={!data?.shipping_available} testid="kpi-total_shipping" />
             <Stat l="RTO Shipping" v={money(k.rto_charge)} na={!data?.shipping_available} testid="kpi-rto_charge" />
-            <Stat l="RTO Rate" v={has ? `${(rto.rate || 0).toFixed(1)}%` : NA} accent testid="kpi-rto_rate" />
+            <Stat l="RTO Rate (of shipped)" v={pop?.population?.shipped_orders ? `${((pop.population.rto_orders / pop.population.shipped_orders) * 100).toFixed(1)}%` : (has ? `${(rto.rate || 0).toFixed(1)}%` : NA)} accent testid="kpi-rto_rate" />
             <Stat l="Avg Order Value" v={money(k.aov)} testid="kpi-aov" />
             <Stat l="Avg Quantity" v={has ? (k.avg_quantity ?? NA) : NA} testid="kpi-avg_quantity" />
           </div>

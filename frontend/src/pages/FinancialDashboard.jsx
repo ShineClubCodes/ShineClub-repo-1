@@ -230,21 +230,21 @@ export default function FinancialDashboard() {
               <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0" /> Data Quality: <b>{r.data_quality}</b> — {r.profitability?.net_profit_note || "some components are missing (see warnings). Profit figures are not final."}
             </div>
           )}
-          <p className="text-xs text-slate-500">Showing <b className="text-slate-300">{r.period?.start} → {r.period?.end}</b> · Order metrics on <b className="text-slate-300">{r.date_basis_label} basis</b>. Advertising = Meta ad-spend date; expenses = expense date (labelled per section).</p>
+          <p className="text-xs text-slate-500">Showing <b className="text-slate-300">{r.period?.start} → {r.period?.end}</b> · Order/shipment KPIs use the <b className="text-slate-300">authoritative Shiprocket shipment population</b> (same source as Order Reconciliation, shipment-date basis). Advertising = Meta ad-spend date; expenses = expense date (labelled per section).</p>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" data-testid="fin-kpi-grid">
-            <KPI l="Gross Order Value" v={inr(rev.gross_order_value?.amount)} sub="Shiprocket · order date" testid="fin-gross" />
+            <KPI l="Total Shipments" v={o.total_shipments} sub="authoritative population" testid="fin-total-shipments" />
             <KPI l="Net Sales — Shipped" v={rev.net_sales?.available ? inr(rev.net_sales?.amount) : <span className="text-red-300 italic text-sm">Shipped Sales unavailable</span>} sub={rev.net_sales?.available ? `Reconciled shipment population${rev.net_sales?.shipped_orders ? ` · ${rev.net_sales.shipped_orders} shipped` : ""}` : (rev.net_sales?.error || "sync Shiprocket")} testid="fin-netsales" />
             <KPI l="Customer Payments Received" v={inr(pay.received?.amount)} sub="Shiprocket · not revenue" testid="fin-recv" />
             <KPI l="Customer Payments Pending" v={inr(pay.pending?.amount)} testid="fin-pending" />
-            <KPI l="Orders" v={o.count} testid="fin-orders" />
-            <KPI l="Delivered" v={o.delivered} testid="fin-delivered" />
-            <KPI l="Cancelled" v={o.cancelled} testid="fin-cancelled" />
-            <KPI l="RTO Orders" v={`${o.rto} (${o.rto_pct}%)`} testid="fin-rto" />
+            <KPI l="Shipped Orders" v={o.count} sub="dispatched (incl. RTO) · population" testid="fin-orders" />
+            <KPI l="Delivered" v={`${o.delivered} (${o.delivered_pct}%)`} sub="of shipped" testid="fin-delivered" />
+            <KPI l="Cancelled (pre-dispatch)" v={o.cancelled} sub={`Pending/Unshipped ${o.pending_unshipped ?? 0}`} testid="fin-cancelled" />
+            <KPI l="RTO Orders" v={`${o.rto} (${o.rto_pct}%)`} sub="of shipped · in Shipped" testid="fin-rto" />
             <KPI l="Ad Spend (Total Ad Cost)" v={inr(r.advertising?.total_ad_cost)} sub={`base ${inr(r.advertising?.base_ad_spend)} + ${r.advertising?.tax_rate}% tax`} testid="fin-adspend" />
-            <KPI l="CPA" v={m.cpa?.value == null ? NA : inr(m.cpa.value)} sub={m.cpa?.basis} testid="fin-cpa" />
-            <KPI l="AOV" v={inr(m.aov?.value)} sub={`Net Sales ÷ ${m.aov?.order_basis}`} testid="fin-aov" />
-            <KPI l="Business ROAS" v={m.business_roas?.value == null ? NA : `${m.business_roas.value}x`} sub="Shiprocket rev ÷ Meta spend" testid="fin-bizroas" />
+            <KPI l="CPA (Shipped)" v={m.cpa?.value == null ? NA : inr(m.cpa.value)} sub={m.cpa?.basis} testid="fin-cpa" />
+            <KPI l="AOV (Shipped)" v={inr(m.aov?.value)} sub={`Shipped Sales ÷ ${m.aov?.order_basis}`} testid="fin-aov" />
+            <KPI l="Business ROAS" v={m.business_roas?.value == null ? NA : `${m.business_roas.value}x`} sub="Shipped Sales ÷ Meta spend" testid="fin-bizroas" />
             <KPI l="Meta ROAS" v={m.meta_roas?.value == null ? NA : `${m.meta_roas.value}x`} sub="Meta-reported" testid="fin-metaroas" />
             <KPI l="MER" v={m.mer?.value == null ? NA : `${m.mer.value}x`} sub={`${m.mer?.revenue_basis} ÷ Meta spend`} testid="fin-mer" />
             <KPI l="COGS" v={r.cogs?.complete ? inr(r.cogs?.amount) : `${inr(r.cogs?.amount)} ⚠`} sub={r.cogs?.complete ? "complete" : `PARTIAL · ${r.cogs?.missing_orders} missing`} testid="fin-cogs" />

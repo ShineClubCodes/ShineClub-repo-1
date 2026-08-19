@@ -1,0 +1,25 @@
+{
+  "summary": "Verified core bug fix: finance.report() now derives order/shipment KPIs and CPA/AOV/profit-per-order denominators from the authoritative shipment_population service, matching /api/recon/population/summary. All 6 backend tests pass (100%). Frontend Financial Dashboard, Order Reconciliation, and Business Dashboard KPIs all display unified authoritative counts (957/781/524/166/145) with CPA \u20b9208 and AOV \u20b9940. No stale 373/176/38 anywhere.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": [
+    {"screen": "Multiple screens", "issues": ["Recharts container width/height=-1 warnings spamming console (chart container sizing). Non-blocking but noisy."]},
+    {"screen": "Initial page load", "issues": ["401 responses seen on unauthenticated resource fetches before login redirect \u2014 expected but noisy."]}
+  ]},
+  "test_report_links": [
+    "/app/backend/tests/test_finance_population_unification.py",
+    "/app/test_reports/pytest/finance_pop_unification.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Business Dashboard /api/dashboard kpis.total_orders still returns 373 (matched db.orders subset). The frontend now overlays authoritative pop.shipped_orders (781) into kpi-total_orders card. Consider unifying kpis.total_orders on the API layer as well to avoid divergence for any external consumer.",
+    "Recharts ResponsiveContainer size warnings should be silenced by giving parent an explicit min-height."
+  ],
+  "updated_files": ["/app/backend/tests/test_finance_population_unification.py"],
+  "success_rate": {"backend": "100% (6/6)", "frontend": "100% (all KPI assertions matched)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (from problem statement)",
+  "seed_data_creation": "None",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend test file at /app/backend/tests/test_finance_population_unification.py validates: (1) finance/report orders block == authoritative population 957/781/524/166/145/31/17 with rto_pct 21.25 and matched_order_subset=373; (2) finance/report orders block == /api/recon/population/summary population fields; (3) CPA \u2248208.35 with basis mentioning 781, AOV \u2248939.74 with basis mentioning 781; (4) profitability net_sales=733934, net_profit=234064.89, other_expenses.amount=35428; (5) dynamic July 2026 range: fin.orders tracks recon.population; (6) /api/dashboard?start=2024-01-01&end=2026-12-31 operating_expenses.amount=35428. Note: /api/dashboard REQUIRES a date range to hit the regression numbers; default (no range) returns MTD ~3836.",
+  "rca of the issue": "Fix already applied by main agent: finance.report() replaced db.orders-based counts (373/176/38) with shipped=shipment_population.get_shipped_sales(...)['population'] values (781/524/166/145/31/17/957). CPA/AOV/profit-per-order now use shipped_orders (781) as denominator. matched_order_subset=373 retained ONLY as informational label for COGS/Shiprocket payment subset. Frontend labels updated accordingly (fin-orders='Shipped Orders', fin-cpa 'CPA (Shipped)', fin-aov 'AOV (Shipped)', kpi-total_orders 'Shipped Orders', kpi-rto_rate 'RTO Rate (of shipped)')."
+}

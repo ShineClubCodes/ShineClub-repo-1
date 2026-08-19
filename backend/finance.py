@@ -329,7 +329,23 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     ns_for_calc = net_sales if net_sales is not None else 0.0
     deductions = round(gross - sr_net_sales, 2)
 
-    delivered = cancelled = rto = 0
+    # AUTHORITATIVE ORDER/SHIPMENT POPULATION — the SAME service that drives the Order
+    # Reconciliation screen (shipment_population.compute_population, via get_shipped_sales).
+    # ALL order-status KPIs and denominators (Orders/Shipped/Delivered/RTO/Cancelled/Pending,
+    # RTO rate, CPA, AOV, Profit-per-order) derive from this, NOT the old db.orders (373) subset.
+    # RTO stays inside Shipped (it was dispatched). Cancelled-before-dispatch / pending are excluded.
+    pop = shipped.get("population") or {}
+    total_shipments = int(pop.get("total_shipments") or 0)
+    shipped_orders = int(pop.get("shipped_orders") or 0)
+    delivered = int(pop.get("delivered_orders") or 0)
+    rto = int(pop.get("rto_orders") or 0)
+    cancelled = int(pop.get("cancelled_before_dispatch") or 0)
+    pending_unshipped = int(pop.get("unshipped_pending") or 0)
+    unmatched_shipments = int(pop.get("unmatched_shipments") or 0)
+    matched_order_count = len(orders)          # legacy matched-order subset (Shiprocket /orders API)
+    # Authoritative order population = Shipped shipments (dispatched, incl. RTO).
+    n_orders = shipped_orders
+
     pay_received = pay_pending = cod_received = cod_pending = prepaid = 0.0
     cogs_total = 0.0
     cogs_missing_skus = set()
@@ -341,12 +357,6 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         ns = o.get("normalized_status") or "Other"
         pay = o.get("payment") or 0
         is_rto = ns in RTO_STATUSES
-        if ns == "Delivered":
-            delivered += 1
-        elif ns == "Cancelled":
-            cancelled += 1
-        if is_rto:
-            rto += 1
         # payments (Shiprocket-available only)
         if o.get("is_cod"):
             if ns == "Delivered":
@@ -464,8 +474,8 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         "net_sales_source": net_sales_source,
         "net_sales_method": net_sales_method,
         "revenue": {
-            "gross_order_value": {"amount": gross, "source": "Shiprocket (operational proxy)", "date_basis": DATE_LABELS[basis],
-                                  "definition": "Σ Shiprocket order total — NOT Net Sales"},
+            "gross_order_value": {"amount": gross, "source": "Shiprocket matched-order subset (operational proxy)", "date_basis": DATE_LABELS[basis],
+                                  "definition": "Σ Shiprocket order total for the matched-order subset — NOT Net Sales, NOT the order population"},
             "net_sales": {"amount": net_sales, "available": net_sales_available,
                           "source": "Shipped Sales (reconciled Shopify+Shiprocket)",
                           "method": net_sales_method,
@@ -484,9 +494,14 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
             "deductions": {"amount": deductions, "definition": "Shiprocket discounts (proxy)"},
         },
         "excluded_cash_movements": excluded_cash,
-        "orders": {"count": n_orders, "quantity": quantity, "delivered": delivered,
-                   "cancelled": cancelled, "rto": rto, "rto_pct": compute_rto_pct(rto, n_orders),
-                   "date_basis": DATE_LABELS[basis]},
+        "orders": {"count": n_orders, "shipped": shipped_orders, "total_shipments": total_shipments,
+                   "quantity": quantity, "delivered": delivered, "cancelled": cancelled, "rto": rto,
+                   "pending_unshipped": pending_unshipped, "unmatched_shipments": unmatched_shipments,
+                   "rto_pct": compute_rto_pct(rto, shipped_orders),
+                   "delivered_pct": compute_rto_pct(delivered, shipped_orders),
+                   "matched_order_subset": matched_order_count,
+                   "population_source": "Authoritative Shiprocket shipment population (same as Order Reconciliation)",
+                   "date_basis": "Shipment Date (authoritative population)"},
         "payments": {
             "received": {"amount": round(pay_received, 2), "source": "Shiprocket", "date_basis": "Delivery (COD) / Order (prepaid)"},
             "pending": {"amount": round(pay_pending, 2), "source": "Shiprocket"},
@@ -560,17 +575,20 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
                            "definition": "Σ every genuine business expense classified as Other Operating Expense "
                                          "(not inventory, shipping/Shiprocket recharge, Meta recharge, or internal transfer)."},
         "metrics": {
-            "cpa": {"value": compute_cpa(base_ad_spend, cpa_den), "basis": f"Meta Spend ÷ {s['cpa_denominator']} ({cpa_den})"},
-            "aov": {"value": compute_aov(ns_for_calc, aov_den) if net_sales_available else None, "revenue_basis": "Net Sales",
-                    "order_basis": s["aov_denominator"], "date_basis": DATE_LABELS[basis]},
+            "cpa": {"value": compute_cpa(base_ad_spend, cpa_den), "basis": f"Meta Spend ÷ {s['cpa_denominator']} ({cpa_den} shipped orders)",
+                    "definition": "Cost per shipped order = Meta base ad spend ÷ authoritative Shipped Orders (shipment population)."},
+            "aov": {"value": compute_aov(ns_for_calc, aov_den) if net_sales_available else None, "revenue_basis": "Shipped Sales",
+                    "order_basis": f"{s['aov_denominator']} ({aov_den} shipped)", "date_basis": "Shipment population",
+                    "definition": "Shipped AOV = Shipped Sales ÷ authoritative Shipped Orders (shipment population)."},
             "business_roas": {"value": compute_roas(roas_rev, base_ad_spend),
                               "revenue_basis": s["roas_revenue_basis"], "date_basis": DATE_LABELS[basis],
-                              "definition": "Shopify Net Sales ÷ Meta ad spend"},
+                              "definition": "Shipped Sales ÷ Meta ad spend"},
             "meta_roas": {"value": meta_reported_roas, "definition": "Meta-reported purchase value ÷ Meta spend",
                           "source": "Meta Ads"},
             "mer": {"value": compute_roas(mer_rev, base_ad_spend), "revenue_basis": s["mer_revenue_basis"],
                     "ad_spend_basis": "Meta base spend", "date_basis": DATE_LABELS[basis]},
-            "profit_per_order": {"value": (round(net_profit / po_den, 2) if (net_sales_available and po_den) else None), "order_basis": s["order_basis"]},
+            "profit_per_order": {"value": (round(net_profit / po_den, 2) if (net_sales_available and po_den) else None),
+                                 "order_basis": f"{s['order_basis']} ({po_den} shipped)"},
             "historical_cpa_benchmark": s["historical_cpa_benchmark"],
         },
         "profitability": {
