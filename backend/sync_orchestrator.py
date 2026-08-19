@@ -42,6 +42,7 @@ STEPS = [
     ("reconciliation", "Shopify ↔ Shiprocket Reconciliation"),
     ("meta", "Meta Ads"),
     ("expenses", "Expenses"),
+    ("products", "Product Discovery & COGS"),
     ("calculations", "Recalculate Metrics"),
     ("dashboard_refresh", "Dashboard Refresh"),
 ]
@@ -157,6 +158,20 @@ async def _run_all():
         await _step("expenses", "success", f"Other Operating Expenses ₹{agg['operating_total']} ({agg['operating_count']} entries).")
     except Exception as e:
         await _step("expenses", "failed", str(e)[:200]); failed.append("expenses")
+
+    # ---- 10b. Product discovery + COGS application (auto-discover new SKUs, preserve manual
+    # COGS, apply known COGS to new lines, flag missing — idempotent). ----
+    try:
+        await _set({"components.products": {"status": "running", "message": "Discovering products & applying COGS…", "at": now_iso()}})
+        import cogs_engine
+        d = await cogs_engine.discover_products()
+        a = await cogs_engine.apply_cogs(only_missing=True)
+        await _step("products", "success",
+                    f"{d['discovered']} products ({d['created']} new). "
+                    f"COGS snapshots: {a['snapshots_created']} new. Manual COGS preserved.")
+    except Exception as e:
+        await _step("products", "failed", str(e)[:200]); failed.append("products")
+        logger.warning("orchestrator products step failed: %s", e)
 
     # ---- 11-12. Recalculate + warm dashboard population caches ----
     try:

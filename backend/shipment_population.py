@@ -25,6 +25,20 @@ population_router = APIRouter(prefix="/recon/population", tags=["reconciliation"
 STATUS_MAP_ID = "shipment_status_map"
 CACHE_TTL = 900
 
+
+def _num_f(v):
+    try:
+        return float(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _num_i(v):
+    try:
+        return int(float(str(v).replace(",", "").strip()))
+    except (TypeError, ValueError):
+        return 0
+
 # Configurable status mapping (Shiprocket documented statuses). Defaults from live data.
 DEFAULT_STATUS_MAP = {
     "shipped": ["Shipped", "In Transit", "Out for Delivery", "Picked Up", "Delivered",
@@ -316,7 +330,9 @@ async def enrich_values(limit: int = None, only_missing: bool = True):
         return {"error": "Shiprocket not connected"}
     q = {"source_system": "shiprocket"}
     if only_missing:
-        q["sr_channel_order_id"] = {"$exists": False}
+        # fetch shipments still missing channel-order enrichment OR product line items
+        q["$or"] = [{"sr_channel_order_id": {"$exists": False}},
+                    {"line_items": {"$exists": False}}]
     ships = await db.shipments.find(q, {"raw_payload": 0}).to_list(300000)
     if limit:
         ships = ships[:limit]
@@ -340,6 +356,27 @@ async def enrich_values(limit: int = None, only_missing: bool = True):
                    "value_enriched_at": now_iso()}
             if sh.get("order_value") is None and upd["sr_order_total"] is not None:
                 upd["order_value"] = upd["sr_order_total"]
+            # LINE ITEMS — persist product breakdown so per-SKU COGS can be applied to the FULL
+            # shipment population (matched AND unmatched). Shiprocket /orders/show returns `products`.
+            prods = data.get("products")
+            if isinstance(prods, list) and prods:
+                line_items = []
+                for p in prods:
+                    if not isinstance(p, dict):
+                        continue
+                    qty = int(_num_i(p.get("quantity") or p.get("units") or 1))
+                    line_items.append({
+                        "sku": str(p.get("channel_sku") or p.get("sku") or "").strip() or None,
+                        "name": p.get("name"),
+                        "product_id": str(p.get("product_id") or "").strip() or None,
+                        "quantity": qty,
+                        "price": _num_f(p.get("selling_price") or p.get("price")),
+                        "net_total": _num_f(p.get("net_total")),
+                    })
+                if line_items:
+                    upd["line_items"] = line_items
+                    upd["line_items_source"] = "shiprocket_orders_show"
+                    upd["line_items_enriched_at"] = now_iso()
             await db.shipments.update_one({"_id": sh["_id"]}, {"$set": upd})
             ok += 1
         except Exception:

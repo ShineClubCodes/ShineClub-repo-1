@@ -1,0 +1,406 @@
+"""AUTHORITATIVE Product + COGS engine (Phase 22).
+
+ONE source of truth for how product COGS is discovered, versioned, snapshotted
+and applied to order lines — consumed by finance.report, the Business Dashboard,
+the Product panel and every profitability calculation.
+
+Rules (hard):
+  * COGS is ALWAYS manually entered (cogs_config). Shopify/Shiprocket NEVER provide,
+    infer or overwrite COGS. Product discovery/enrichment never writes unit_cogs.
+  * Product identity key = SKU (stable). Falls back to product_id, then normalized name.
+  * Applied COGS is SNAPSHOTTED per order line (order_line_cogs). Changing today's COGS
+    does NOT rewrite historical snapshots. Effective-dated versions (cogs_config.history)
+    decide which unit cost a line uses (latest version with effective_date <= line date;
+    earliest version applies to earlier lines so history is never left uncosted).
+  * Line items come from the FULL shipment population (db.shipments.line_items, enriched
+    from Shiprocket /orders/show — matched AND unmatched), so unmatched shipments (e.g.
+    Twisted Loop Microfibre) are costed too. If a line's SKU has no COGS → flagged missing,
+    NEVER fabricated. The shipment still counts fully in sales/RTO/population.
+  * COGS is aggregated over the SAME shipped, de-duplicated population as Shipped Sales
+    (no double counting across multiple shipments of one order).
+"""
+import re
+from datetime import date
+
+from database import db, now_iso
+
+PRODUCTS = "products"
+COGS_CFG = "cogs_config"
+SNAP = "order_line_cogs"
+
+
+def _f(v):
+    try:
+        return float(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _norm_name(n):
+    return re.sub(r"\s+", " ", (n or "").strip().lower())
+
+
+def product_key(sku, product_id=None, name=None):
+    """Stable product identity. SKU first (authoritative), then product_id, then name."""
+    sku = str(sku or "").strip()
+    if sku:
+        return sku, True
+    pid = str(product_id or "").strip()
+    if pid:
+        return pid, True
+    return (_norm_name(name) or "?"), False
+
+
+# --------------------------------------------------------------------------- #
+# Line-item source: the FULL shipment population (authoritative), with a
+# matched-order fallback for any shipment whose line items weren't enriched.
+# --------------------------------------------------------------------------- #
+async def _shipment_lines():
+    """Return {shipment_id: {order_date, shipment_date, lines:[{sku,name,product_id,qty,net_total}]}}."""
+    ships = await db.shipments.find(
+        {"source_system": "shiprocket"},
+        {"shipment_id": 1, "sr_order_id": 1, "order_external_id": 1, "sr_channel_order_id": 1,
+         "shipment_date": 1, "line_items": 1}).to_list(300000)
+    # order_date lookup (matched orders) + matched-order item fallback
+    orders = await db.orders.find(
+        {"source_system": "shiprocket"},
+        {"shiprocket_order_id": 1, "sr_order_id": 1, "external_order_id": 1,
+         "order_date": 1, "items": 1}).to_list(300000)
+    od_by_srid, items_by_srid = {}, {}
+    for o in orders:
+        for k in (o.get("shiprocket_order_id"), o.get("sr_order_id"), o.get("external_order_id")):
+            if k not in (None, ""):
+                od_by_srid.setdefault(str(k), o.get("order_date"))
+                items_by_srid.setdefault(str(k), o.get("items") or [])
+    out = {}
+    for sh in ships:
+        sid = str(sh.get("shipment_id") or "")
+        if not sid:
+            continue
+        srid = str(sh.get("sr_order_id") or "")
+        raw = sh.get("line_items")
+        if not raw:                                   # fallback to matched-order items
+            raw = items_by_srid.get(srid) or []
+        lines = []
+        for it in raw:
+            lines.append({
+                "sku": (str(it.get("sku") or "").strip() or None),
+                "name": it.get("name"),
+                "product_id": (str(it.get("product_id") or "").strip() or None),
+                "qty": int(_f(it.get("quantity") or it.get("units") or it.get("qty") or 0)) or 0,
+                "net_total": _f(it.get("net_total")),
+            })
+        out[sid] = {
+            "order_date": od_by_srid.get(srid) or sh.get("shipment_date"),
+            "shipment_date": sh.get("shipment_date"),
+            "lines": lines,
+        }
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Product discovery — persistent catalog, auto-populated on sync. NEVER COGS.
+# --------------------------------------------------------------------------- #
+async def discover_products():
+    src = await _shipment_lines()
+    agg = {}
+    for sid, sh in src.items():
+        for ln in sh["lines"]:
+            key, stable = product_key(ln["sku"], ln["product_id"], ln["name"])
+            if key == "?":
+                continue
+            a = agg.setdefault(key, {"key": key, "has_stable_id": stable, "sku": ln["sku"],
+                                     "names": {}, "product_ids": set(), "units": 0, "revenue": 0.0})
+            nm = ln["name"] or key
+            a["names"][nm] = a["names"].get(nm, 0) + 1
+            if ln["product_id"]:
+                a["product_ids"].add(ln["product_id"])
+            a["units"] += ln["qty"]
+            a["revenue"] += ln["net_total"]
+    created = updated = 0
+    for key, a in agg.items():
+        names_sorted = sorted(a["names"].items(), key=lambda x: -x[1])
+        main_name = names_sorted[0][0]
+        variants = [n for n, _ in names_sorted[1:]]
+        existing = await db.products.find_one({"_id": key})
+        doc = {
+            "_id": key, "sku": a["sku"], "has_stable_id": a["has_stable_id"],
+            "name": (existing or {}).get("name") or main_name,   # keep manual name override
+            "discovered_name": main_name, "name_variants": variants,
+            "product_ids": sorted(a["product_ids"]),
+            "units_sold": a["units"], "revenue": round(a["revenue"], 2),
+            "sources": ["shiprocket"],
+            "active": True,
+            "mapping_status": ("name_variants" if variants else "ok"),
+            "last_synced": now_iso(),
+        }
+        if existing:
+            db_set = {k: v for k, v in doc.items() if k != "_id"}
+            await db.products.update_one({"_id": key}, {"$set": db_set})
+            updated += 1
+        else:
+            doc["first_seen"] = now_iso()
+            await db.products.insert_one(doc)
+            created += 1
+    return {"discovered": len(agg), "created": created, "updated": updated}
+
+
+# --------------------------------------------------------------------------- #
+# COGS versioning
+# --------------------------------------------------------------------------- #
+async def _cogs_history():
+    """{sku: sorted[{unit_cogs, effective_date}]} from cogs_config (current + history)."""
+    rows = await db.cogs_config.find({}, {"_id": 0}).to_list(5000)
+    out = {}
+    for r in rows:
+        if r.get("unit_cogs") is None:
+            continue
+        sku = str(r["sku"])
+        hist = list(r.get("history") or [])
+        # ensure the current value is represented
+        cur = {"unit_cogs": float(r["unit_cogs"]),
+               "effective_date": r.get("effective_date") or date.today().isoformat()}
+        if not any(h.get("effective_date") == cur["effective_date"] and
+                   float(h.get("unit_cogs")) == cur["unit_cogs"] for h in hist):
+            hist.append(cur)
+        hist = [h for h in hist if h.get("unit_cogs") is not None]
+        hist.sort(key=lambda h: h.get("effective_date") or "")
+        if hist:
+            out[sku] = hist
+    return out
+
+
+def _pick_version(hist, dt):
+    """Latest version with effective_date <= dt; else the earliest (never leave uncosted)."""
+    dt = dt or date.today().isoformat()
+    chosen = None
+    for h in hist:
+        if (h.get("effective_date") or "") <= dt:
+            chosen = h
+    if chosen is None:
+        chosen = hist[0]
+    return float(chosen["unit_cogs"]), chosen.get("effective_date")
+
+
+async def set_cogs(sku, unit_cogs, product_name=None, effective_date=None):
+    """Manual COGS entry (the ONLY way COGS changes). Appends an effective-dated version to
+    history and backfills snapshots for lines of this SKU that don't yet have one."""
+    sku = str(sku or "").strip()
+    if not sku:
+        raise ValueError("sku required")
+    existing = await db.cogs_config.find_one({"sku": sku}) or {}
+    eff = effective_date or date.today().isoformat()
+    uc = None if unit_cogs in (None, "") else float(unit_cogs)
+    history = list(existing.get("history") or [])
+    if uc is not None:
+        # de-dupe identical (date,value); a new value on an existing date replaces that date's entry
+        history = [h for h in history if h.get("effective_date") != eff]
+        history.append({"unit_cogs": uc, "effective_date": eff, "set_at": now_iso()})
+        history.sort(key=lambda h: h.get("effective_date") or "")
+    doc = {"sku": sku,
+           "product_name": product_name if product_name is not None else existing.get("product_name"),
+           "unit_cogs": (uc if uc is not None else existing.get("unit_cogs")),
+           "effective_date": eff, "history": history, "updated_at": now_iso()}
+    await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
+    # keep the product catalog name label in sync with a manual rename (never COGS)
+    if product_name:
+        await db.products.update_one({"_id": sku}, {"$set": {"name": product_name}})
+    # backfill: snapshot historical + current lines of this SKU that have no snapshot yet.
+    applied = await apply_cogs(only_missing=True, skus={sku})
+    return {"sku": sku, "unit_cogs": doc["unit_cogs"], "effective_date": eff,
+            "history": history, "backfill": applied}
+
+
+# --------------------------------------------------------------------------- #
+# Snapshotting — the stable per-order-line applied COGS
+# --------------------------------------------------------------------------- #
+async def apply_cogs(only_missing=True, recalc=False, skus=None, shipment_ids=None):
+    """Create/refresh order-line COGS snapshots. Idempotent.
+      only_missing=True  → only snapshot lines that have NO snapshot (stable history preserved)
+      recalc=True        → rebuild ALL snapshots from current effective-dated versions
+      skus / shipment_ids → optional restriction (efficiency / targeted backfill)
+    NEVER invents COGS: lines whose SKU has no configured cost get no snapshot."""
+    hist = await _cogs_history()
+    src = await _shipment_lines()
+    existing = {}
+    snap_q = {}
+    if shipment_ids is not None:
+        snap_q["ref_id"] = {"$in": list(shipment_ids)}
+    for s in await db.order_line_cogs.find(snap_q, {"_id": 1}).to_list(500000):
+        existing[s["_id"]] = True
+    created = updated = skipped = 0
+    ops_ids = shipment_ids if shipment_ids is not None else None
+    for sid, sh in src.items():
+        if ops_ids is not None and sid not in ops_ids:
+            continue
+        dt = sh["order_date"] or sh["shipment_date"]
+        for idx, ln in enumerate(sh["lines"]):
+            sku = ln["sku"] or ((str(ln["product_id"]) if ln["product_id"] else None)
+                                or (_norm_name(ln["name"]) or None))
+            if not sku or sku not in hist:
+                continue                          # no manual COGS → flagged missing, never snapshotted
+            if skus is not None and sku not in skus:
+                continue
+            snap_id = f"{sid}|{idx}"
+            if snap_id in existing and only_missing and not recalc:
+                skipped += 1
+                continue
+            unit_cogs, eff = _pick_version(hist[sku], dt)
+            qty = ln["qty"] or 0
+            doc = {"_id": snap_id, "ref_type": "shipment", "ref_id": sid, "line_index": idx,
+                   "sku": sku, "name": ln["name"], "quantity": qty,
+                   "unit_cogs_applied": unit_cogs, "applied_cogs": round(unit_cogs * qty, 2),
+                   "cogs_effective_date": eff, "order_date": dt,
+                   "shipment_date": sh["shipment_date"], "snapshotted_at": now_iso()}
+            if snap_id in existing:
+                await db.order_line_cogs.update_one({"_id": snap_id}, {"$set": doc})
+                updated += 1
+            else:
+                await db.order_line_cogs.insert_one(doc)
+                created += 1
+    return {"snapshots_created": created, "snapshots_updated": updated, "skipped": skipped,
+            "skus": sorted(skus) if skus else None}
+
+
+async def recalculate_historical():
+    """Explicit user action: rebuild ALL snapshots from current effective-dated versions."""
+    await db.order_line_cogs.delete_many({})
+    res = await apply_cogs(only_missing=False, recalc=True)
+    return {"recalculated": True, **res}
+
+
+# --------------------------------------------------------------------------- #
+# AUTHORITATIVE aggregation for a period — aligned 1:1 with Shipped Sales
+# --------------------------------------------------------------------------- #
+async def product_analytics(start, end):
+    """Per-product units / sales / COGS / gross profit for a period, over the shipped
+    de-duplicated population. Includes products whose COGS is missing (units/sales complete,
+    COGS flagged). Consumed by the Product panel."""
+    from shipment_population import compute_population
+    pop = await compute_population(start, end)
+    rows = {str(r["shipment_id"]): r for r in (pop.get("rows") or [])
+            if r.get("is_shipped") and not r.get("is_duplicate") and r.get("shipment_id") is not None}
+    ids = set(rows.keys())
+    if ids:
+        await apply_cogs(only_missing=True, shipment_ids=ids)
+    snaps = await db.order_line_cogs.find({"ref_id": {"$in": list(ids)}}, {"_id": 0}).to_list(500000)
+    snap = {(s["ref_id"], s["line_index"]): s for s in snaps}
+    src = await _shipment_lines()
+    cfg = {str(r["sku"]): r for r in await db.cogs_config.find({}, {"_id": 0}).to_list(5000)}
+    agg = {}
+    for sid in ids:
+        sh = src.get(sid) or {"lines": []}
+        for idx, ln in enumerate(sh["lines"]):
+            key, _ = product_key(ln["sku"], ln["product_id"], ln["name"])
+            if key == "?":
+                continue
+            a = agg.setdefault(key, {"sku": ln["sku"] or key, "name": ln["name"] or key,
+                                     "units": 0, "sales": 0.0, "cogs": 0.0,
+                                     "units_missing": 0, "has_missing": False})
+            a["units"] += ln["qty"]
+            a["sales"] += ln["net_total"]
+            sn = snap.get((sid, idx))
+            if sn:
+                a["cogs"] += sn["applied_cogs"]
+            else:
+                a["units_missing"] += ln["qty"]
+                a["has_missing"] = True
+    out = []
+    for key, a in agg.items():
+        c = cfg.get(a["sku"]) or cfg.get(key) or {}
+        unit_cogs = c.get("unit_cogs")
+        configured = unit_cogs is not None and not a["has_missing"]
+        total_cogs = round(a["cogs"], 2) if unit_cogs is not None else None
+        sales = round(a["sales"], 2)
+        gp = round(sales - total_cogs, 2) if total_cogs is not None else None
+        out.append({
+            "product_key": key, "sku": a["sku"], "name": c.get("product_name") or a["name"],
+            "units": a["units"], "sales": sales,
+            "unit_cogs": unit_cogs, "total_cogs": total_cogs,
+            "gross_profit": gp, "gross_margin_pct": (round(gp / sales * 100, 1) if (gp is not None and sales) else None),
+            "cogs_pct": (round(total_cogs / sales * 100, 1) if (total_cogs is not None and sales) else None),
+            "cogs_status": "set" if unit_cogs is not None else "missing",
+            "units_missing_cogs": a["units_missing"],
+            "effective_date": c.get("effective_date"),
+            "cogs_updated_at": c.get("updated_at"),
+            "history_versions": len(c.get("history") or []),
+        })
+    out.sort(key=lambda p: -p["units"])
+    return {"products": out, "period": {"start": start, "end": end}}
+
+
+# --------------------------------------------------------------------------- #
+async def get_cogs_for_period(start, end):
+    """Authoritative COGS for the profit engine. Aggregated over the SAME shipped,
+    de-duplicated shipment population as Shipped Sales (no double count). Snapshot-based
+    (stable). Returns total, per-product breakdown and a missing-COGS data-quality block."""
+    from shipment_population import compute_population
+    pop = await compute_population(start, end)
+    rows = pop.get("rows") or []
+    # the set that contributes to Shipped Sales: shipped, non-duplicate
+    relevant = {str(r["shipment_id"]): r for r in rows
+                if r.get("is_shipped") and not r.get("is_duplicate") and r.get("shipment_id") is not None}
+    ids = set(relevant.keys())
+    # ensure new lines are snapshotted (idempotent; preserves existing snapshots)
+    if ids:
+        await apply_cogs(only_missing=True, shipment_ids=ids)
+    snaps = await db.order_line_cogs.find({"ref_id": {"$in": list(ids)}}, {"_id": 0}).to_list(500000)
+    snap_by_ship = {}
+    for s in snaps:
+        snap_by_ship.setdefault(s["ref_id"], []).append(s)
+
+    src = await _shipment_lines()
+    total = 0.0
+    breakdown = {}
+    missing_skus, missing_units = {}, 0
+    missing_orders = 0
+    missing_revenue = 0.0
+    lines_with = lines_missing = 0
+
+    for sid, row in relevant.items():
+        costed = snap_by_ship.get(sid, [])
+        costed_idx = {s["line_index"] for s in costed}
+        for s in costed:
+            total += s["applied_cogs"]
+            b = breakdown.setdefault(s["sku"], {"sku": s["sku"], "product": s.get("name") or s["sku"],
+                                                "units": 0, "total_cogs": 0.0})
+            b["units"] += s["quantity"]; b["total_cogs"] += s["applied_cogs"]
+            lines_with += 1
+        # missing lines = shipment lines with no snapshot
+        sh = src.get(sid) or {"lines": []}
+        order_had_missing = False
+        for idx, ln in enumerate(sh["lines"]):
+            if idx in costed_idx:
+                continue
+            # a line is 'missing' only if it has an identifiable product but no COGS
+            key = ln["sku"] or ln["product_id"] or (_norm_name(ln["name"]) or None)
+            if not key:
+                continue
+            lines_missing += 1
+            order_had_missing = True
+            mk = ln["sku"] or ln["name"] or "?"
+            missing_skus[mk] = missing_skus.get(mk, 0) + (ln["qty"] or 0)
+            missing_units += (ln["qty"] or 0)
+        if order_had_missing:
+            missing_orders += 1
+            missing_revenue += (row.get("sales_value") or 0)
+
+    bl = sorted(breakdown.values(), key=lambda x: -x["total_cogs"])
+    for b in bl:
+        b["total_cogs"] = round(b["total_cogs"], 2)
+    return {
+        "total_cogs": round(total, 2),
+        "breakdown": bl,
+        "shipments_included": len(ids),
+        "lines_with_cogs": lines_with,
+        "lines_missing_cogs": lines_missing,
+        "complete": lines_missing == 0,
+        "missing": {
+            "orders": missing_orders,
+            "units": missing_units,
+            "revenue": round(missing_revenue, 2),
+            "skus": sorted(missing_skus.keys())[:100],
+            "by_sku": [{"sku": k, "units": v} for k, v in sorted(missing_skus.items(), key=lambda x: -x[1])],
+        },
+        "basis": "Authoritative shipment population (shipped, de-duplicated) · snapshot-based applied COGS",
+    }

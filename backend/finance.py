@@ -41,6 +41,7 @@ DEFAULT_SETTINGS = {
 # Expense finance-classification is delegated to the SINGLE authoritative service
 # (expense_classification.py). Only the OPERATING bucket is deducted from profit.
 import expense_classification as exp_cls
+import cogs_engine
 
 DATE_FIELDS = {"order_date": "order_date", "delivery_date": "delivered_date", "rto_date": "rto_received_date"}
 DATE_LABELS = {"order_date": "Order Date", "delivery_date": "Delivery Date", "rto_date": "RTO Date"}
@@ -110,18 +111,21 @@ async def list_cogs(user=Depends(get_current_user)):
 
 @finance_router.post("/cogs")
 async def upsert_cogs(payload: dict = Body(...), user=Depends(get_current_user)):
+    """Manual COGS entry — the ONLY way COGS changes. Effective-dated + versioned; historical
+    snapshots stay stable. Backfills snapshots for this SKU's lines that don't have one yet."""
     sku = str(payload.get("sku") or "").strip()
     if not sku:
         raise HTTPException(status_code=400, detail="sku is required")
-    existing = await db.cogs_config.find_one({"sku": sku}) or {}
-    uc = payload.get("unit_cogs")
-    doc = {"sku": sku,                                   # SKU/identifier is STABLE — never changed here
-           "product_name": payload.get("product_name") if payload.get("product_name") is not None else existing.get("product_name"),
-           "unit_cogs": (float(uc) if uc not in (None, "") else existing.get("unit_cogs")),
-           "effective_date": payload.get("effective_date") or existing.get("effective_date") or date.today().isoformat(),
-           "updated_at": now_iso()}
-    await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
-    return doc
+    return await cogs_engine.set_cogs(
+        sku, payload.get("unit_cogs"),
+        product_name=payload.get("product_name"),
+        effective_date=payload.get("effective_date"))
+
+
+@finance_router.post("/cogs/recalculate")
+async def recalc_cogs(user=Depends(get_current_user)):
+    """Explicit: rebuild ALL applied-COGS snapshots from current effective-dated versions."""
+    return await cogs_engine.recalculate_historical()
 
 
 @finance_router.delete("/cogs/{sku}")
@@ -223,59 +227,129 @@ def _prod_key(it):
 
 
 @finance_router.get("/products")
-async def products(search: str = None, sort: str = "units", user=Depends(get_current_user)):
-    """Discover products from REAL Shiprocket order items; merge configured COGS.
-    Never invents products or costs. SKU/identifier is the stable mapping key."""
-    orders = await db.orders.find({"source_system": "shiprocket"}, {"items": 1}).to_list(200000)
-    agg = {}
-    for o in orders:
-        for it in (o.get("items") or []):
-            key, has_sku = _prod_key(it)
-            a = agg.setdefault(key, {"key": key, "has_stable_id": has_sku, "names": defaultdict(int),
-                                     "units": 0, "revenue": 0.0})
-            a["names"][it.get("name") or "?"] += 1
-            a["units"] += int(it.get("quantity") or 0)
-            a["revenue"] += it.get("net_total") or 0
-    cogs_rows = {str(r["sku"]): r for r in await db.cogs_config.find({}, {"_id": 0}).to_list(5000)}
+async def products(search: str = None, sort: str = "units",
+                   start: str = None, end: str = None, user=Depends(get_current_user)):
+    """AUTHORITATIVE Product panel. Auto-discovers products from the FULL shipment population
+    (idempotent), merges the persistent catalog + manual COGS, and reports period product
+    profitability. COGS is manual-only; missing is flagged, never fabricated."""
+    e = date.fromisoformat(end) if end else date.today()
+    st = date.fromisoformat(start) if start else date(2024, 1, 1)
+    await cogs_engine.discover_products()                       # keep catalog current (no COGS written)
+    catalog = {c["_id"]: c for c in await db.products.find({}).to_list(20000)}
+    analytics = await cogs_engine.product_analytics(st.isoformat(), e.isoformat())
+    an = {p["product_key"]: p for p in analytics["products"]}
     out = []
-    for key, a in agg.items():
-        cfg = cogs_rows.get(key)
-        discovered = max(a["names"].items(), key=lambda x: x[1])[0]
-        name = (cfg or {}).get("product_name") or discovered
-        uc = (cfg or {}).get("unit_cogs")
-        configured = uc is not None
-        rev = round(a["revenue"], 2)
-        total_cogs = round(uc * a["units"], 2) if configured else None
-        margin = round(rev - total_cogs, 2) if configured else None
+    keys = set(catalog) | set(an)
+    for key in keys:
+        c = catalog.get(key, {})
+        a = an.get(key, {})
+        cfg = await db.cogs_config.find_one({"sku": c.get("sku") or key}, {"_id": 0}) or {}
+        uc = cfg.get("unit_cogs")
         out.append({
-            "product_id": key, "sku": key if a["has_stable_id"] else None, "name": name,
-            "has_stable_id": a["has_stable_id"], "unit_cogs": uc, "currency": "INR",
-            "units_sold": a["units"], "revenue": rev, "total_cogs": total_cogs,
-            "revenue_after_cogs": margin, "margin_pct": (round(margin / rev * 100, 1) if (configured and rev) else None),
-            "cogs_pct": (round(total_cogs / rev * 100, 1) if (configured and rev) else None),
-            "status": "configured" if configured else "not_configured",
-            "effective_date": (cfg or {}).get("effective_date"),
-            "last_updated": (cfg or {}).get("updated_at"),
-            "name_variants": (sorted(a["names"]) if len(a["names"]) > 1 else None),
+            "product_id": key, "sku": c.get("sku") or (key if c.get("has_stable_id", True) else None),
+            "name": cfg.get("product_name") or c.get("name") or a.get("name") or key,
+            "discovered_name": c.get("discovered_name"),
+            "variant": None,
+            "shopify_product_id": None, "shopify_variant_id": None,
+            "shiprocket_ids": c.get("product_ids") or [],
+            "source": ", ".join(c.get("sources") or ["shiprocket"]),
+            "has_stable_id": c.get("has_stable_id", True),
+            "unit_cogs": uc, "currency": "INR",
+            "units_sold": a.get("units", 0), "revenue": a.get("sales", 0),
+            "total_cogs": a.get("total_cogs"),
+            "revenue_after_cogs": a.get("gross_profit"),
+            "margin_pct": a.get("gross_margin_pct"), "cogs_pct": a.get("cogs_pct"),
+            "status": "configured" if uc is not None else "not_configured",
+            "cogs_status": "set" if uc is not None else "missing",
+            "units_missing_cogs": a.get("units_missing_cogs", 0),
+            "active": c.get("active", True),
+            "mapping_status": c.get("mapping_status", "ok"),
+            "effective_date": cfg.get("effective_date"),
+            "history_versions": len(cfg.get("history") or []),
+            "last_synced": c.get("last_synced"),
+            "last_updated": cfg.get("updated_at"),
+            "name_variants": (c.get("name_variants") or None),
         })
     if search:
-        s = search.lower()
-        out = [p for p in out if s in (p["name"] or "").lower() or s in (p["product_id"] or "").lower()]
+        sq = search.lower()
+        out = [p for p in out if sq in (p["name"] or "").lower() or sq in str(p["product_id"]).lower()
+               or sq in str(p["sku"] or "").lower()]
     keymap = {"units": lambda p: -p["units_sold"], "unit_cogs": lambda p: -(p["unit_cogs"] or 0),
               "total_cogs": lambda p: -(p["total_cogs"] or 0), "name": lambda p: (p["name"] or "").lower()}
     out.sort(key=keymap.get(sort, keymap["units"]))
     total_units = sum(p["units_sold"] for p in out)
-    with_cogs = sum(1 for p in out if p["status"] == "configured")
+    with_cogs = sum(1 for p in out if p["cogs_status"] == "set")
     total_cogs = round(sum(p["total_cogs"] or 0 for p in out), 2)
-    missing_units = sum(p["units_sold"] for p in out if p["status"] != "configured")
+    missing_units = sum(p["units_missing_cogs"] for p in out)
+    conflicts = sum(1 for p in out if p["mapping_status"] == "conflict")
     return {
         "products": out,
         "summary": {"total_products": len(out), "with_cogs": with_cogs,
                     "missing_cogs": len(out) - with_cogs, "total_units_sold": total_units,
-                    "total_cogs": total_cogs, "units_missing_cogs": missing_units},
-        "note": "Products discovered from actual Shiprocket order items. SKU/identifier is the stable mapping key; "
-                "editing a product name does NOT change it. Missing COGS is flagged, never treated as ₹0.",
+                    "total_cogs": total_cogs, "units_missing_cogs": missing_units,
+                    "mapping_conflicts": conflicts},
+        "period": {"start": st.isoformat(), "end": e.isoformat()},
+        "note": "Products auto-discovered from the FULL Shiprocket shipment population (matched AND "
+                "unmatched, via /orders/show line items). SKU is the stable key. Manual COGS only; "
+                "Shopify/Shiprocket never set or overwrite COGS. Missing COGS is flagged, never ₹0.",
     }
+
+
+@finance_router.get("/products/data-quality")
+async def products_data_quality(start: str = None, end: str = None, user=Depends(get_current_user)):
+    """COGS data-quality audit for a period: products/units/orders/sales with missing COGS."""
+    e = date.fromisoformat(end) if end else date.today()
+    st = date.fromisoformat(start) if start else date(2024, 1, 1)
+    cogs = await cogs_engine.get_cogs_for_period(st.isoformat(), e.isoformat())
+    analytics = await cogs_engine.product_analytics(st.isoformat(), e.isoformat())
+    missing_products = [p for p in analytics["products"] if p["cogs_status"] == "missing"]
+    return {
+        "period": {"start": st.isoformat(), "end": e.isoformat()},
+        "total_cogs": cogs["total_cogs"],
+        "complete": cogs["complete"],
+        "lines_with_cogs": cogs["lines_with_cogs"], "lines_missing_cogs": cogs["lines_missing_cogs"],
+        "shipments_included": cogs["shipments_included"],
+        "orders_affected": cogs["missing"]["orders"],
+        "units_affected": cogs["missing"]["units"],
+        "sales_affected": cogs["missing"]["revenue"],
+        "missing_by_product": [{"sku": p["sku"], "name": p["name"], "units": p["units"],
+                                "sales": p["sales"], "units_missing_cogs": p["units_missing_cogs"]}
+                               for p in missing_products],
+        "note": "Shipments with missing product COGS are NEVER dropped — they count fully in sales, "
+                "RTO, shipped population and all operational metrics. Only the COGS component is flagged.",
+    }
+
+
+@finance_router.post("/products/discover")
+async def discover(user=Depends(get_current_user)):
+    """Manually run product discovery + apply known COGS (idempotent)."""
+    d = await cogs_engine.discover_products()
+    a = await cogs_engine.apply_cogs(only_missing=True)
+    return {"discovery": d, "cogs_applied": a}
+
+
+@finance_router.post("/products/{product_key}/map")
+async def map_product(product_key: str, payload: dict = Body(...), user=Depends(get_current_user)):
+    """Manual product mapping/merge for edge cases where identifiers can't be auto-reconciled.
+    Merges `source_key` into `product_key` (SKU stays authoritative). Never touches COGS."""
+    target = product_key
+    source = str(payload.get("source_key") or "").strip()
+    action = payload.get("action", "merge")
+    if action == "resolve_conflict":
+        await db.products.update_one({"_id": target}, {"$set": {"mapping_status": "ok", "updated_at": now_iso()}})
+        return {"ok": True, "product_key": target, "mapping_status": "ok"}
+    if not source or source == target:
+        raise HTTPException(status_code=400, detail="source_key required and must differ from target")
+    src = await db.products.find_one({"_id": source})
+    if not src:
+        raise HTTPException(status_code=404, detail="source product not found")
+    # re-point snapshots + catalog; COGS config left to the merchant (manual)
+    await db.order_line_cogs.update_many({"sku": source}, {"$set": {"sku": target}})
+    await db.products.update_one({"_id": target},
+        {"$set": {"mapping_status": "ok", "updated_at": now_iso()},
+         "$addToSet": {"merged_from": source}})
+    await db.products.delete_one({"_id": source})
+    return {"ok": True, "merged": source, "into": target}
 
 
 @finance_router.get("/report")
@@ -347,11 +421,6 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     n_orders = shipped_orders
 
     pay_received = pay_pending = cod_received = cod_pending = prepaid = 0.0
-    cogs_total = 0.0
-    cogs_missing_skus = set()
-    cogs_missing_orders = 0
-    cogs_missing_revenue = 0.0
-    cogs_breakdown = defaultdict(lambda: {"name": None, "units": 0, "cogs": 0.0})
 
     for o in orders:
         ns = o.get("normalized_status") or "Other"
@@ -366,27 +435,17 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         else:
             if ns not in ("Cancelled", "Returned"):
                 pay_received += pay; prepaid += pay
-        # COGS per item
-        order_missing = False
-        for it in (o.get("items") or []):
-            qty = int(it.get("quantity") or 0)
-            sku = str(it.get("sku") or "")
-            uc = cogs_map.get(sku)
-            if uc is None:
-                uc = cogs_map.get(str(it.get("name") or ""))
-            if uc is None:
-                order_missing = True
-                cogs_missing_skus.add(sku or it.get("name") or "?")
-            else:
-                cogs_total += uc * qty
-                bkey = sku or str(it.get("name") or "?")
-                b = cogs_breakdown[bkey]
-                b["units"] += qty; b["cogs"] += uc * qty; b["name"] = it.get("name") or bkey
-        if order_missing:
-            cogs_missing_orders += 1
-            cogs_missing_revenue += (o.get("net_revenue") or 0)
 
-    cogs_total = round(cogs_total, 2)
+    # COGS — AUTHORITATIVE product + COGS engine (single source). Snapshot-based applied COGS
+    # over the FULL shipped, de-duplicated shipment population (matched AND unmatched), aligned
+    # 1:1 with Shipped Sales. Manual SKU COGS only; missing is flagged, NEVER fabricated.
+    cogs = await cogs_engine.get_cogs_for_period(st.isoformat(), e.isoformat())
+    cogs_total = cogs["total_cogs"]
+    cogs_missing_skus = set(cogs["missing"]["skus"])
+    cogs_missing_orders = cogs["missing"]["orders"]
+    cogs_missing_revenue = cogs["missing"]["revenue"]
+    cogs_missing_units = cogs["missing"]["units"]
+    cogs_breakdown_list = cogs["breakdown"]
 
     # SHIPPING — SINGLE authoritative source (shared shipping service). Sourced from the
     # full `shipments` collection on SHIPMENT DATE basis (all shipments incl. unmatched),
@@ -509,13 +568,15 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
             "prepaid": round(prepaid, 2),
             "note": "Shiprocket payment info only — NOT Razorpay settlements. Payment received ≠ revenue.",
         },
-        "cogs": {"amount": cogs_total, "source": "Internal (SKU-level)", "complete": cogs_complete,
+        "cogs": {"amount": cogs_total, "source": "Internal (manual, SKU-level) — authoritative COGS engine",
+                 "complete": cogs_complete,
                  "missing_orders": cogs_missing_orders, "missing_skus": sorted(cogs_missing_skus)[:50],
+                 "missing_units": cogs_missing_units,
                  "affected_revenue": round(cogs_missing_revenue, 2),
-                 "definition": "Σ(Unit COGS × Quantity)",
-                 "breakdown": sorted([{"product": v["name"], "sku": k, "units": v["units"],
-                                       "total_cogs": round(v["cogs"], 2)} for k, v in cogs_breakdown.items()],
-                                     key=lambda x: -x["total_cogs"])[:50]},
+                 "definition": "Σ(Unit COGS × Quantity) via snapshot-based applied COGS over the shipped, de-duplicated shipment population",
+                 "lines_with_cogs": cogs["lines_with_cogs"], "lines_missing_cogs": cogs["lines_missing_cogs"],
+                 "basis": cogs["basis"],
+                 "breakdown": cogs_breakdown_list[:50]},
         "shipping": {"forward": {"amount": ship["forward_shipping"], "source": "Shiprocket /shipments (all shipments)", "date_basis": DATE_LABEL},
                      "rto": {"amount": ship["rto_shipping"], "source": "Shiprocket /shipments (all shipments)"},
                      "cod_charges": {"amount": ship["cod_charges"], "note": "COD handling FEE charged by Shiprocket to the merchant — deducted ONCE in Contribution (NOT part of the shipping total; NOT the gross customer COD)."},

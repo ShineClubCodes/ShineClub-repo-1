@@ -7,19 +7,26 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Loader2, Pencil, Package, Search, TriangleAlert } from "lucide-react";
+import { Loader2, Pencil, Package, Search, TriangleAlert, RefreshCw, History, GitMerge, CheckCircle2 } from "lucide-react";
 
 const inr = (n) => (n === null || n === undefined) ? null : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
-const NA = <span className="text-slate-600 italic">Not configured</span>;
+const NA = <span className="text-slate-600 italic">Missing</span>;
+
+function CogsBadge({ status }) {
+  return status === "set"
+    ? <Badge variant="outline" className="bg-emerald-500/15 text-emerald-300 border-emerald-500/25 text-[10px]" data-testid="cogs-status-set"><CheckCircle2 className="h-3 w-3 mr-1" />COGS Set</Badge>
+    : <Badge variant="outline" className="bg-amber-500/15 text-amber-300 border-amber-500/25 text-[10px]" data-testid="cogs-status-missing"><TriangleAlert className="h-3 w-3 mr-1" />COGS Missing</Badge>;
+}
 
 function CogsCell({ product }) {
   const qc = useQueryClient();
   const [val, setVal] = useState(product.unit_cogs ?? "");
   const [dirty, setDirty] = useState(false);
   const save = useMutation({
-    mutationFn: async () => (await api.post("/finance/cogs", { sku: product.product_id, product_name: product.name, unit_cogs: val === "" ? null : parseFloat(val) })).data,
-    onSuccess: () => { toast.success(`Unit COGS saved for ${product.name}`); setDirty(false); qc.invalidateQueries({ queryKey: ["products"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); qc.invalidateQueries({ queryKey: ["fin-cogs"] }); },
+    mutationFn: async () => (await api.post("/finance/cogs", { sku: product.sku || product.product_id, product_name: product.name, unit_cogs: val === "" ? null : parseFloat(val) })).data,
+    onSuccess: () => { toast.success(`COGS saved for ${product.name} — historical orders backfilled`); setDirty(false); qc.invalidateQueries(); },
     onError: (e) => toast.error(e.response?.data?.detail || "Save failed"),
   });
   return (
@@ -27,15 +34,15 @@ function CogsCell({ product }) {
       <span className="text-slate-500 text-xs">₹</span>
       <Input type="number" value={val} onChange={(e) => { setVal(e.target.value); setDirty(true); }}
         onKeyDown={(e) => { if (e.key === "Enter" && dirty) save.mutate(); }}
-        placeholder="Enter cost" className="h-7 w-24 bg-[#0f1219] border-white/10 text-xs tabular-nums" data-testid={`product-cogs-input-${product.product_id}`} />
+        placeholder="Set COGS" className="h-7 w-24 bg-[#0f1219] border-white/10 text-xs tabular-nums" data-testid={`product-cogs-input-${product.product_id}`} />
       {dirty && <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending} className="h-7 px-2 bg-amber-400 text-black hover:bg-amber-300" data-testid={`product-cogs-inline-save-${product.product_id}`}>{save.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "✓"}</Button>}
     </div>
   );
 }
 
-function Sum({ l, v, accent }) {
+function Sum({ l, v, accent, testid }) {
   return (
-    <Card className={`p-4 border-white/5 ${accent ? "bg-amber-400/[0.06]" : "bg-[#141821]"}`}>
+    <Card data-testid={testid} className={`p-4 border-white/5 ${accent ? "bg-amber-400/[0.06]" : "bg-[#141821]"}`}>
       <p className="text-[11px] uppercase tracking-wide text-slate-500">{l}</p>
       <p className={`mt-1.5 text-xl font-semibold tabular-nums ${accent ? "text-amber-300" : "text-slate-100"}`}>{v}</p>
     </Card>
@@ -49,38 +56,86 @@ export default function Products() {
   const [editing, setEditing] = useState(null);
   const [name, setName] = useState("");
   const [cogs, setCogs] = useState("");
+  const [effDate, setEffDate] = useState("");
+  const [mapping, setMapping] = useState(null);
+  const [mergeInto, setMergeInto] = useState("");
 
   const { data, isLoading } = useQuery({ queryKey: ["products", search, sort], queryFn: async () => (await api.get("/finance/products", { params: { search: search || undefined, sort } })).data });
+  const { data: dq } = useQuery({ queryKey: ["products-dq"], queryFn: async () => (await api.get("/finance/products/data-quality")).data });
+
   const save = useMutation({
-    mutationFn: async () => (await api.post("/finance/cogs", { sku: editing.product_id, product_name: name, unit_cogs: cogs === "" ? null : parseFloat(cogs) })).data,
-    onSuccess: () => { toast.success("Product saved — Financials will use it immediately"); setEditing(null); qc.invalidateQueries({ queryKey: ["products"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); qc.invalidateQueries({ queryKey: ["fin-cogs"] }); },
+    mutationFn: async () => (await api.post("/finance/cogs", { sku: editing.sku || editing.product_id, product_name: name, unit_cogs: cogs === "" ? null : parseFloat(cogs), effective_date: effDate || undefined })).data,
+    onSuccess: () => { toast.success("COGS saved — flows into every dashboard immediately"); setEditing(null); qc.invalidateQueries(); },
     onError: (e) => toast.error(e.response?.data?.detail || "Save failed"),
+  });
+  const discover = useMutation({
+    mutationFn: async () => (await api.post("/finance/products/discover")).data,
+    onSuccess: (d) => { toast.success(`Discovered ${d.discovery.discovered} products (${d.discovery.created} new)`); qc.invalidateQueries(); },
+    onError: (e) => toast.error(e.response?.data?.detail || "Discovery failed"),
+  });
+  const recalc = useMutation({
+    mutationFn: async () => (await api.post("/finance/cogs/recalculate")).data,
+    onSuccess: (d) => { toast.success(`Historical COGS recalculated — ${d.snapshots_created} line snapshots rebuilt`); qc.invalidateQueries(); },
+    onError: (e) => toast.error(e.response?.data?.detail || "Recalc failed"),
+  });
+  const merge = useMutation({
+    mutationFn: async () => (await api.post(`/finance/products/${encodeURIComponent(mergeInto)}/map`, { source_key: mapping.product_id, action: "merge" })).data,
+    onSuccess: () => { toast.success("Products merged"); setMapping(null); setMergeInto(""); qc.invalidateQueries(); },
+    onError: (e) => toast.error(e.response?.data?.detail || "Merge failed"),
   });
 
   const s = data?.summary || {};
-  const openEdit = (p) => { setEditing(p); setName(p.name || ""); setCogs(p.unit_cogs ?? ""); };
-  const SORTS = [["units", "Units Sold"], ["total_cogs", "Total COGS"], ["unit_cogs", "Unit COGS"], ["name", "Name"]];
+  const openEdit = (p) => { setEditing(p); setName(p.name || ""); setCogs(p.unit_cogs ?? ""); setEffDate(""); };
+  const SORTS = [["units", "Units"], ["total_cogs", "Total COGS"], ["unit_cogs", "Unit COGS"], ["name", "Name"]];
+  const allProducts = data?.products || [];
 
   return (
     <div className="space-y-6" data-testid="products-page">
       <div className="flex items-center gap-3">
         <div className="h-9 w-9 rounded-lg bg-amber-400/15 text-amber-300 grid place-items-center"><Package className="h-5 w-5" /></div>
         <div><h2 className="text-xl font-semibold tracking-tight">Products & COGS</h2>
-          <p className="text-sm text-slate-500">Discovered from real Shiprocket order items · edit name & unit cost · flows into Financials</p></div>
+          <p className="text-sm text-slate-500">Auto-discovered from the full Shiprocket shipment population · manual SKU COGS only · flows into all profitability</p></div>
+        <div className="ml-auto flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => discover.mutate()} disabled={discover.isPending} className="border-white/10 text-slate-300 h-8" data-testid="products-discover-btn">{discover.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}Discover Products</Button>
+          <Button size="sm" variant="outline" onClick={() => recalc.mutate()} disabled={recalc.isPending} className="border-white/10 text-slate-300 h-8" data-testid="products-recalc-btn">{recalc.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <History className="h-3.5 w-3.5 mr-1.5" />}Recalculate Historical COGS</Button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" data-testid="products-summary">
-        <Sum l="Total Products" v={s.total_products ?? "—"} />
-        <Sum l="With COGS" v={s.with_cogs ?? "—"} />
-        <Sum l="Missing COGS" v={s.missing_cogs ?? "—"} accent={s.missing_cogs > 0} />
-        <Sum l="Total Units Sold" v={s.total_units_sold ?? "—"} />
-        <Sum l="Total COGS" v={inr(s.total_cogs) ?? "—"} accent />
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3" data-testid="products-summary">
+        <Sum l="Total Products" v={s.total_products ?? "—"} testid="sum-total" />
+        <Sum l="COGS Set" v={s.with_cogs ?? "—"} testid="sum-set" />
+        <Sum l="COGS Missing" v={s.missing_cogs ?? "—"} accent={s.missing_cogs > 0} testid="sum-missing" />
+        <Sum l="Total Units" v={s.total_units_sold ?? "—"} testid="sum-units" />
+        <Sum l="Total COGS" v={inr(s.total_cogs) ?? "—"} accent testid="sum-cogs" />
+        <Sum l="Mapping Conflicts" v={s.mapping_conflicts ?? 0} accent={s.mapping_conflicts > 0} testid="sum-conflicts" />
       </div>
 
       {s.missing_cogs > 0 && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-4 py-2.5 text-sm text-amber-200" data-testid="products-missing-banner">
-          <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0" /> COGS incomplete — {s.missing_cogs} product(s) / {s.units_missing_cogs} unit(s) have no configured cost. These are NOT counted as ₹0; they're flagged in Financials.
+          <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0" /> COGS incomplete — {s.missing_cogs} product(s) / {s.units_missing_cogs} unit(s) have no manual cost. These are NOT ₹0; the shipments still count fully in sales/RTO/population — only the COGS component is flagged.
         </div>
+      )}
+
+      {/* COGS Data Quality */}
+      {dq && (
+        <Card className="bg-[#141821] border-white/5 p-5" data-testid="products-data-quality">
+          <div className="flex items-center gap-2 mb-3">
+            <p className="text-sm font-medium text-slate-200">COGS Data Quality</p>
+            {dq.complete ? <Badge variant="outline" className="bg-emerald-500/15 text-emerald-300 border-emerald-500/25">Complete ✓</Badge>
+              : <Badge variant="outline" className="bg-amber-500/15 text-amber-300 border-amber-500/25">Incomplete</Badge>}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <div><p className="text-slate-500">Total COGS</p><p className="text-slate-100 font-semibold tabular-nums mt-0.5">{inr(dq.total_cogs)}</p></div>
+            <div><p className="text-slate-500">Lines w/ COGS</p><p className="text-slate-100 font-semibold tabular-nums mt-0.5">{dq.lines_with_cogs}</p></div>
+            <div><p className="text-slate-500">Lines missing</p><p className="text-amber-300 font-semibold tabular-nums mt-0.5">{dq.lines_missing_cogs}</p></div>
+            <div><p className="text-slate-500">Orders affected</p><p className="text-amber-300 font-semibold tabular-nums mt-0.5">{dq.orders_affected}</p></div>
+            <div><p className="text-slate-500">Units affected</p><p className="text-amber-300 font-semibold tabular-nums mt-0.5">{dq.units_affected}</p></div>
+            <div><p className="text-slate-500">Sales affected</p><p className="text-amber-300 font-semibold tabular-nums mt-0.5">{inr(dq.sales_affected)}</p></div>
+          </div>
+          {dq.missing_by_product?.length > 0 && (
+            <p className="text-[11px] text-slate-500 mt-3">Missing COGS: {dq.missing_by_product.map((m) => `${m.name || m.sku} (${m.units_missing_cogs}u)`).join(" · ")}</p>
+          )}
+        </Card>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
@@ -93,23 +148,25 @@ export default function Products() {
       <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="products-table">
         <div className="overflow-x-auto"><Table>
           <TableHeader><TableRow className="border-white/5 hover:bg-transparent">
-            {["Product", "SKU / ID", "Unit COGS", "Units Sold", "Revenue", "Total COGS", "Margin", "Margin %", "Status", "Last Updated", ""].map((h) => <TableHead key={h} className="text-slate-400 text-xs whitespace-nowrap">{h}</TableHead>)}
+            {["Product", "SKU", "Source", "Unit COGS", "Units", "Sales", "Total COGS", "Gross Profit", "Margin %", "COGS", "Mapping", "Synced", ""].map((h) => <TableHead key={h} className="text-slate-400 text-xs whitespace-nowrap">{h}</TableHead>)}
           </TableRow></TableHeader>
           <TableBody>
-            {isLoading ? <TableRow><TableCell colSpan={11} className="h-24 text-center text-slate-500"><Loader2 className="h-5 w-5 animate-spin inline" /></TableCell></TableRow>
-              : (data?.products || []).length === 0 ? <TableRow><TableCell colSpan={11} className="h-16 text-center text-slate-500">No products</TableCell></TableRow>
-                : data.products.map((p) => (
+            {isLoading ? <TableRow><TableCell colSpan={13} className="h-24 text-center text-slate-500"><Loader2 className="h-5 w-5 animate-spin inline" /></TableCell></TableRow>
+              : allProducts.length === 0 ? <TableRow><TableCell colSpan={13} className="h-16 text-center text-slate-500">No products — run Discover Products or a full Sync</TableCell></TableRow>
+                : allProducts.map((p) => (
                   <TableRow key={p.product_id} className="border-white/5 text-sm" data-testid={`product-row-${p.product_id}`}>
-                    <TableCell className="text-slate-200 max-w-[240px]">{p.name}{p.name_variants && <span title={`Name variants: ${p.name_variants.join(", ")}`} className="ml-1 text-[10px] text-amber-400/70">⚑</span>}</TableCell>
+                    <TableCell className="text-slate-200 max-w-[220px]">{p.name}{p.name_variants && <span title={`Also seen as: ${p.name_variants.join(", ")}`} className="ml-1 text-[10px] text-amber-400/70">⚑</span>}</TableCell>
                     <TableCell className="text-slate-500 font-mono text-xs">{p.sku || <span className="text-amber-400/70">no-sku</span>}</TableCell>
+                    <TableCell className="text-slate-500 text-xs">{p.source}</TableCell>
                     <TableCell className="tabular-nums"><CogsCell product={p} /></TableCell>
                     <TableCell className="tabular-nums">{p.units_sold}</TableCell>
                     <TableCell className="tabular-nums text-slate-300">{inr(p.revenue)}</TableCell>
                     <TableCell className="tabular-nums">{p.total_cogs == null ? NA : inr(p.total_cogs)}</TableCell>
                     <TableCell className="tabular-nums text-emerald-300">{p.revenue_after_cogs == null ? "—" : inr(p.revenue_after_cogs)}</TableCell>
                     <TableCell className="tabular-nums">{p.margin_pct == null ? "—" : `${p.margin_pct}%`}</TableCell>
-                    <TableCell><Badge variant="outline" className={p.status === "configured" ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/25 text-[10px]" : "bg-amber-500/15 text-amber-300 border-amber-500/25 text-[10px]"}>{p.status === "configured" ? "configured" : "not configured"}</Badge></TableCell>
-                    <TableCell className="text-slate-500 text-xs">{p.last_updated ? new Date(p.last_updated).toLocaleDateString() : "—"}</TableCell>
+                    <TableCell><CogsBadge status={p.cogs_status} /></TableCell>
+                    <TableCell>{p.mapping_status === "ok" ? <span className="text-slate-600 text-xs">—</span> : <Badge variant="outline" className="bg-blue-500/15 text-blue-300 border-blue-500/25 text-[10px] cursor-pointer" onClick={() => { setMapping(p); setMergeInto(""); }} data-testid={`product-map-${p.product_id}`}>{p.mapping_status === "conflict" ? "Conflict" : "Variants"}</Badge>}</TableCell>
+                    <TableCell className="text-slate-500 text-xs">{p.last_synced ? new Date(p.last_synced).toLocaleDateString() : "—"}</TableCell>
                     <TableCell><Button size="sm" variant="outline" className="h-7 border-white/10 text-slate-300" onClick={() => openEdit(p)} data-testid={`product-edit-${p.product_id}`}><Pencil className="h-3.5 w-3.5" /></Button></TableCell>
                   </TableRow>
                 ))}
@@ -117,17 +174,40 @@ export default function Products() {
         </Table></div>
       </Card>
 
+      {/* Edit COGS dialog */}
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent className="bg-[#141821] border-white/10 text-slate-100">
-          <DialogHeader><DialogTitle>Edit Product</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Set / Edit COGS</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <div><p className="text-xs text-slate-500 mb-1">SKU / Identifier (stable — never changes)</p><Input value={editing?.product_id || ""} disabled className="bg-[#0f1219] border-white/10 text-slate-400 font-mono" data-testid="product-edit-sku" /></div>
+            <div><p className="text-xs text-slate-500 mb-1">SKU (stable — never changes)</p><Input value={editing?.sku || editing?.product_id || ""} disabled className="bg-[#0f1219] border-white/10 text-slate-400 font-mono" data-testid="product-edit-sku" /></div>
             <div><p className="text-xs text-slate-500 mb-1">Product Name (display only — mapping stays on SKU)</p><Input value={name} onChange={(e) => setName(e.target.value)} className="bg-[#0f1219] border-white/10" data-testid="product-edit-name" /></div>
-            <div><p className="text-xs text-slate-500 mb-1">Unit COGS (₹) — product cost only (no ads/shipping/fees)</p><Input type="number" value={cogs} onChange={(e) => setCogs(e.target.value)} placeholder="Not configured" className="bg-[#0f1219] border-white/10" data-testid="product-edit-cogs" /></div>
+            <div><p className="text-xs text-slate-500 mb-1">Unit COGS (₹) — product cost only (no ads/shipping/fees)</p><Input type="number" value={cogs} onChange={(e) => setCogs(e.target.value)} placeholder="Not set" className="bg-[#0f1219] border-white/10" data-testid="product-edit-cogs" /></div>
+            <div><p className="text-xs text-slate-500 mb-1">Effective from (optional) — earlier orders keep their prior cost</p><Input type="date" value={effDate} onChange={(e) => setEffDate(e.target.value)} className="bg-[#0f1219] border-white/10" data-testid="product-edit-effdate" /></div>
+            {editing?.history_versions > 0 && <p className="text-[11px] text-slate-500">{editing.history_versions} historical COGS version(s) on record — past order snapshots stay stable.</p>}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)} className="border-white/10">Cancel</Button>
-            <Button onClick={() => save.mutate()} disabled={save.isPending} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="product-edit-save">{save.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null} Save</Button>
+            <Button onClick={() => save.mutate()} disabled={save.isPending} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="product-edit-save">{save.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null} Save COGS</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Mapping / merge dialog */}
+      <Dialog open={!!mapping} onOpenChange={(o) => !o && setMapping(null)}>
+        <DialogContent className="bg-[#141821] border-white/10 text-slate-100">
+          <DialogHeader><DialogTitle className="flex items-center gap-2"><GitMerge className="h-4 w-4" /> Map / Merge Product</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <p className="text-xs text-slate-400">"{mapping?.name}" (SKU {mapping?.sku}) may be the same product under another SKU. Merge it into the canonical product — its order lines re-point to the target SKU. COGS is never changed automatically.</p>
+            <div><p className="text-xs text-slate-500 mb-1">Merge into (target SKU)</p>
+              <Select value={mergeInto} onValueChange={setMergeInto}>
+                <SelectTrigger className="bg-[#0f1219] border-white/10" data-testid="product-merge-target"><SelectValue placeholder="Choose target product" /></SelectTrigger>
+                <SelectContent>{allProducts.filter((x) => x.product_id !== mapping?.product_id).map((x) => <SelectItem key={x.product_id} value={x.product_id}>{x.name} · {x.sku}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setMapping(null); api.post(`/finance/products/${encodeURIComponent(mapping.product_id)}/map`, { action: "resolve_conflict" }).then(() => qc.invalidateQueries()); }} className="border-white/10" data-testid="product-map-keep">Keep separate</Button>
+            <Button onClick={() => merge.mutate()} disabled={merge.isPending || !mergeInto} className="bg-blue-500 text-white hover:bg-blue-400" data-testid="product-merge-save">{merge.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null} Merge</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

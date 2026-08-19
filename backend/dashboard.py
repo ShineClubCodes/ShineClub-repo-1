@@ -15,6 +15,7 @@ from auth import get_current_user
 from shiprocket_integration import RTO_STATUSES
 from shipping import compute_shipping
 import expense_classification as exp_cls
+import cogs_engine
 from shipment_population import get_shipped_sales
 
 dashboard_router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -276,6 +277,10 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
 
     ad_spend, exp_ship, product_cost = cat(AD_CAT), cat(SHIP_CAT), cat(COGS_CAT)
 
+    # AUTHORITATIVE product COGS (same engine as the Financial Dashboard) — snapshot-based over
+    # the shipped, de-duplicated shipment population. Manual SKU COGS only; missing flagged.
+    _cogs = await cogs_engine.get_cogs_for_period(start.isoformat(), end.isoformat())
+
     kpis = {
         # executive — AUTHORITATIVE shipment population (same source as Order Reconciliation & Financials)
         "total_orders": pop_shipped,                 # = Shipped Orders (dispatched, incl. RTO)
@@ -327,6 +332,11 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
         "other_charges": None,
         # expenses
         "total_expenses": total_expenses,
+        # AUTHORITATIVE product COGS (single source — same as Financial Dashboard)
+        "cogs": _cogs["total_cogs"],
+        "cogs_complete": _cogs["complete"],
+        "cogs_missing_orders": _cogs["missing"]["orders"],
+        "cogs_missing_units": _cogs["missing"]["units"],
         # AUTHORITATIVE Other Operating Expenses (same as Financial Engine)
         "other_operating_expenses": other_operating_expenses,
         "ad_spend": ad_spend if ad_spend else (0 if total_expenses else None),

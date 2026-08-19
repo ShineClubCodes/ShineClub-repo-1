@@ -1,0 +1,23 @@
+{
+  "summary": "Iteration 26 — Products + COGS authoritative system tested end-to-end (backend pytest + Playwright UI). 11/11 backend tests pass. Frontend Products page fully functional: all data-testids present, 8 product rows, 5 COGS Set / 3 COGS Missing badges, inline COGS save refreshes totals live, Discover and Recalculate buttons work and emit success toasts. Dashboard COGS == Report COGS (authoritative). Manual COGS entry backfills historical snapshots. Discover is idempotent. Regression on shipment cost, RTO cost, Meta base_ad_spend intact.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_products_cogs_iter26.py",
+    "/app/test_reports/pytest/iter26_results.xml",
+    "/app/test_reports/browser_iter26_products.png",
+    "/app/test_reports/browser_iter26_after.png"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Manual COGS mutation via POST /api/finance/cogs during tests is idempotent but does mutate real config; test intentionally left SKU 48542738841841 = 100 (as allowed by main agent note). Consider a test-only 'dry_run' flag for future regression runs."
+  ],
+  "updated_files": ["/app/backend/tests/test_products_cogs_iter26.py"],
+  "success_rate": {"backend": "100% (11/11)", "frontend": "100% (all data-testids present, buttons work)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (cookie session via POST /api/auth/login)",
+  "seed_data_creation": "Set unit_cogs=100 for SKU 48542738841841 and unit_cogs=58 (eff 2026-08-18) for SKU 48395760664817 as part of backfill + effective-dated tests (per main agent instruction, acceptable).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Products + COGS system verified. All 8 products discovered from Shiprocket population. Dashboard/Report COGS equal (~1.9L to 2.6L depending on which SKU has manual COGS set). Idempotent discover confirmed. Recalculate rebuilds 944 line snapshots. Missing-COGS SKUs (Z9RX1778525, G5T21781867, S42A1777563) never get fabricated values but still count in units/sales. Do NOT run POST /api/sync/all — takes several minutes; use /api/finance/products/discover instead.",
+  "rca of the issue": "N/A — no issues found."
+}
