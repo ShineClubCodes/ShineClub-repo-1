@@ -21,6 +21,7 @@ from dashboard import dashboard_router
 from shiprocket_integration import shiprocket_router, webhook_router
 from meta_integration import meta_router
 from finance import finance_router
+from shopify_integration import shopify_router
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -66,6 +67,7 @@ api_router.include_router(dashboard_router)
 api_router.include_router(shiprocket_router)
 api_router.include_router(meta_router)
 api_router.include_router(finance_router)
+api_router.include_router(shopify_router)
 api_router.include_router(webhook_router)
 app.include_router(api_router)
 

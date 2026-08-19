@@ -3,7 +3,7 @@ import json
 from collections import defaultdict
 import requests
 
-API = "https://shineclub-bi.preview.emergentagent.com/api"
+API = "https://eshop-metrics.preview.emergentagent.com/api"
 s = requests.Session()
 r = s.post(f"{API}/auth/login", json={"email":"shop.shineclub@gmail.com","password":"ShineClub@2026"}, timeout=30)
 r.raise_for_status()

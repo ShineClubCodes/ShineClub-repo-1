@@ -1,0 +1,37 @@
+{
+  "summary": "Independently verified the Shopify Net-Sales-only integration end-to-end. 11/11 backend pytest cases passed after fixing one test assertion (waterfall lives under profitability.waterfall). Frontend Financials page verified for both connected KPIs and Settings tab. Shopify left RECONNECTED and manual net_sales cleared as required.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": { "ui_bugs": [], "integration_issues": [], "design_issues": [] },
+  "test_report_links": [
+    "/app/backend/tests/test_shopify_netsales.py",
+    "/app/test_reports/pytest/shopify_netsales.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "shopify_integration.py: token is stored via Fernet keyed off JWT_SECRET — fine, but rotating JWT_SECRET would silently invalidate stored Shopify tokens; consider a dedicated FERNET_KEY env or emitting a clear reconnect prompt on decrypt failure.",
+    "_compute_net_sales caps pagination at 200 pages (~50k orders/period). For very long ranges this could silently truncate. Consider surfacing a 'truncated=true' flag if the cap is hit.",
+    "Finance report exposes profitability.waterfall but not a top-level waterfall — that's fine, but the review request implies a top-level field. Recommend documenting the actual location (profitability.waterfall) in the API contract."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_shopify_netsales.py"
+  ],
+  "success_rate": { "backend": "100% (11/11)", "frontend": "100%" },
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (cookie auth). Shopify creds from /app/memory/test_credentials.md.",
+  "seed_data_creation": "None. Live Shopify store used. Manual shopify_net_sales was set to 500000 then cleared back to null. Shopify left CONNECTED at end.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend test file /app/backend/tests/test_shopify_netsales.py can be re-used as regression. Full-year 2026 net sales observed ~₹759,857 with 940 orders (grows with live orders). Waterfall labels/order exactly match spec (Net Sales, COGS, Forward Shipping, RTO Shipping, Advertising (Total Ad Cost), Payment Gateway Fees, Contribution Profit, Other Operating Expenses, Net Profit). Waterfall array is nested under profitability.waterfall (NOT a top-level field). Frontend KPI label 'NET SALES — SHOPIFY' with 'Shopify · live API · order-created date' subtext works. Settings tab shows Connected badge + store details. Manual fallback + disconnect flows both verified.",
+  "verified_flows": [
+    "GET /api/shopify/status shape (purpose 'Net Sales only')",
+    "POST /api/shopify/connect (client_credentials) → connected, shop=ShineClub, INR, Asia/Kolkata, orders_access=true, read_orders in scopes",
+    "GET /api/shopify/net-sales full-year 2026 → live_shopify_api, ₹759,857 / 940 orders, definition present",
+    "GET /api/shopify/net-sales narrow (Apr 2026) → strictly smaller net_sales and order_count",
+    "GET /api/finance/report (connected) → net_sales_method live_shopify_api, contribution ₹413,110, net_profit ₹409,645, waterfall order exact match, PG fees slot = 0",
+    "other_expenses.amount = ₹3,465 only (operating-classified); excluded_cash_movements contains inventory_purchase, meta_recharge, shiprocket_recharge, other",
+    "POST /api/shopify/disconnect → net_sales.available=false, net_sales_method='not_connected', profitability contribution/net_profit=null, data_quality=INCOMPLETE, warning type 'shopify_net_sales_unavailable', no Shiprocket fallback",
+    "POST /api/finance/shopify-net-sales {500000} → net_sales_method='manual_entry', warning 'shopify_net_sales_manual'; then cleared with null",
+    "Connect validation: bad client_secret → 400 'token exchange failed'; missing domain → 400",
+    "Cleanup: reconnected with real creds, manual net_sales cleared",
+    "Frontend Financials: KPIs fin-netsales / fin-contribution / fin-netprofit / fin-waterfall render correctly; Settings tab shows fin-shopify-connect-card with shopify-connected-badge='Connected' and store details"
+  ]
+}

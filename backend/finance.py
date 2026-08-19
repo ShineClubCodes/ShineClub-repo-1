@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Body
 from database import db, now_iso
 from auth import get_current_user
 from shiprocket_integration import RTO_STATUSES
+from shopify_integration import get_net_sales
 
 finance_router = APIRouter(prefix="/finance", tags=["finance"])
 SETTINGS_ID = "singleton"
@@ -306,16 +307,30 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     gross = round(sum(o.get("payment") or 0 for o in orders), 2)
     sr_net_sales = round(sum((o.get("net_revenue") if s["deduct_discounts"] else o.get("payment")) or 0 for o in orders), 2)
     # NET SALES: Shopify authoritative ONLY — hard-blocked, NO Shiprocket fallback under any setting.
+    # Priority: (1) LIVE Shopify API for the exact period → (2) manual Shopify entry → (3) unavailable.
     net_sales_source = "shopify"
-    shopify_ns = s.get("shopify_net_sales")
-    net_sales_available = shopify_ns is not None
-    if net_sales_available:
-        net_sales = round(float(shopify_ns), 2)
+    shopify_live = await get_net_sales(st.isoformat(), e.isoformat())
+    shopify_ns_manual = s.get("shopify_net_sales")
+    if shopify_live.get("available"):
+        net_sales = round(float(shopify_live["net_sales"]), 2)
+        net_sales_available = True
+        net_sales_method = "live_shopify_api"
+    elif shopify_ns_manual is not None:
+        net_sales = round(float(shopify_ns_manual), 2)
+        net_sales_available = True
+        net_sales_method = "manual_entry"
+        warnings.append({"type": "shopify_net_sales_manual",
+                         "message": "Net Sales is a MANUAL Shopify entry (not the live API for this exact period). "
+                                    "Connect Shopify for an automatic per-period figure."})
     else:
         net_sales = None
+        net_sales_available = False
+        net_sales_method = shopify_live.get("method", "unavailable")
+        reason = shopify_live.get("error") or "Shopify not connected."
         warnings.append({"type": "shopify_net_sales_unavailable",
-                         "message": "Shopify Net Sales unavailable — set it in Financials (no Shiprocket fallback). "
-                                    "Profit is INCOMPLETE. Shiprocket order value (₹%s) shown only as an operational proxy." % sr_net_sales})
+                         "message": "Net Sales unavailable — %s No Shiprocket fallback; Contribution & Net Profit are N/A "
+                                    "until Shopify Net Sales can be retrieved. Shiprocket order value (₹%s) is shown only as an operational proxy."
+                                    % (reason, sr_net_sales)})
     ns_for_calc = net_sales if net_sales is not None else 0.0
     deductions = round(gross - sr_net_sales, 2)
 
@@ -455,14 +470,22 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         "partial_incomplete": partial,
         "data_quality": data_quality,
         "net_sales_source": net_sales_source,
+        "net_sales_method": net_sales_method,
         "revenue": {
             "gross_order_value": {"amount": gross, "source": "Shiprocket (operational proxy)", "date_basis": DATE_LABELS[basis],
                                   "definition": "Σ Shiprocket order total — NOT Net Sales"},
             "net_sales": {"amount": net_sales, "available": net_sales_available,
-                          "source": "Shopify" if net_sales_source == "shopify" else "Shiprocket (proxy)",
-                          "date_basis": "Shopify sales date" if net_sales_source == "shopify" else DATE_LABELS[basis],
+                          "source": "Shopify",
+                          "method": net_sales_method,
+                          "label": "Net Sales — Shopify",
+                          "date_basis": "Shopify order-created date (shop timezone)",
+                          "period": {"start": st.isoformat(), "end": e.isoformat()},
+                          "order_count": shopify_live.get("order_count"),
+                          "computed_at": shopify_live.get("computed_at"),
+                          "error": None if net_sales_available else (shopify_live.get("error") or "Shopify not connected."),
+                          "unavailable_message": None if net_sales_available else "Net Sales unavailable",
                           "shiprocket_proxy": sr_net_sales,
-                          "definition": "Shopify Net Sales (Gross − Discounts − Reversals)" if net_sales_source == "shopify" else ("Gross − discounts" if s["deduct_discounts"] else "Gross")},
+                          "definition": "Shopify Net Sales = Gross Sales − Discounts − Returns (excludes tax & shipping)"},
             "deductions": {"amount": deductions, "definition": "Shiprocket discounts (proxy)"},
         },
         "excluded_cash_movements": excluded_cash,
@@ -532,7 +555,8 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
             "excluded_from_profit": excluded_cash,
         },
         "sources": {"operational": "Shiprocket", "advertising": "Meta Ads",
-                    "internal": "COGS, Gateway Fees, Other Expenses", "excluded": ["Shopify", "Razorpay"]},
+                    "net_sales": "Shopify (Net Sales only)",
+                    "internal": "COGS, Gateway Fees, Other Expenses", "excluded": ["Razorpay"]},
         "warnings": warnings,
     }
 

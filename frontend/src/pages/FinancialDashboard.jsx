@@ -51,6 +51,10 @@ function Settings() {
   const [shopifyNs, setShopifyNs] = useState("");
   const { data: exp } = useQuery({ queryKey: ["fin-expenses"], queryFn: async () => (await api.get("/finance/expenses")).data });
   const setShopify = useMutation({ mutationFn: async () => (await api.post("/finance/shopify-net-sales", { net_sales: shopifyNs === "" ? null : parseFloat(shopifyNs), source: "shopify" })).data, onSuccess: () => { toast.success("Shopify Net Sales saved"); qc.invalidateQueries({ queryKey: ["fin-report"] }); qc.invalidateQueries({ queryKey: ["fin-settings"] }); } });
+  const { data: shopifyStatus } = useQuery({ queryKey: ["shopify-status"], queryFn: async () => (await api.get("/shopify/status")).data });
+  const [shopDomain, setShopDomain] = useState(""); const [shopClientId, setShopClientId] = useState(""); const [shopClientSecret, setShopClientSecret] = useState("");
+  const connectShopify = useMutation({ mutationFn: async () => (await api.post("/shopify/connect", { store_domain: shopDomain, client_id: shopClientId, client_secret: shopClientSecret })).data, onSuccess: (d) => { toast.success(`Shopify connected: ${d.shop_name || "store"}`); setShopClientSecret(""); qc.invalidateQueries({ queryKey: ["shopify-status"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); }, onError: (e) => toast.error(e?.response?.data?.detail || "Connect failed") });
+  const disconnectShopify = useMutation({ mutationFn: async () => (await api.post("/shopify/disconnect")).data, onSuccess: () => { toast.success("Shopify disconnected"); qc.invalidateQueries({ queryKey: ["shopify-status"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
   const reclass = useMutation({ mutationFn: async ({ id, cat }) => (await api.post(`/finance/expenses/${id}/classify`, { finance_category: cat })).data, onSuccess: () => { toast.success("Reclassified"); qc.invalidateQueries({ queryKey: ["fin-expenses"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
   const CATS = [["inventory_purchase", "Inventory Purchase"], ["shiprocket_recharge", "Shiprocket Recharge"], ["meta_recharge", "Meta Ads Recharge"], ["operating", "Actual Operating Expense"], ["other", "Other / Uncategorized"]];
   const sel = (key, opts) => (
@@ -98,9 +102,32 @@ function Settings() {
           </div>
         </Card>
       </div>
+      <Card className="bg-[#141821] border-white/5 p-4" data-testid="fin-shopify-connect-card">
+        <div className="flex items-center justify-between mb-1">
+          <p className="text-sm font-medium text-slate-200">Shopify Connection — Net Sales source (authoritative)</p>
+          {shopifyStatus?.status === "connected"
+            ? <Badge className="bg-emerald-500/15 text-emerald-300 border-emerald-500/25" data-testid="shopify-connected-badge">Connected</Badge>
+            : <Badge variant="outline" className="bg-slate-500/15 text-slate-400 border-slate-500/25" data-testid="shopify-disconnected-badge">Not connected</Badge>}
+        </div>
+        <p className="text-xs text-slate-500 mb-3">Shopify is used <b className="text-slate-300">only</b> for Net Sales (Gross − Discounts − Returns, excl. tax &amp; shipping), for the selected period on Shopify's order-created date. Orders, products, COGS, shipping, payments &amp; expenses are <b className="text-slate-300">not</b> imported from Shopify. If unavailable, Net Sales shows "unavailable" and Net Profit stays N/A — no fallback.</p>
+        {shopifyStatus?.status === "connected" ? (
+          <div className="space-y-2 text-xs text-slate-400">
+            <div>Store: <b className="text-slate-200">{shopifyStatus.shop_name}</b> · {shopifyStatus.domain} · {shopifyStatus.currency} · {shopifyStatus.iana_timezone}</div>
+            {shopifyStatus.orders_access === false && <div className="text-red-300" data-testid="shopify-scope-error">⚠ {shopifyStatus.scope_error}</div>}
+            <Button size="sm" variant="outline" onClick={() => disconnectShopify.mutate()} className="h-8 border-red-500/30 text-red-300" data-testid="shopify-disconnect-btn">Disconnect</Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2 items-center">
+            <Input placeholder="your-store.myshopify.com" value={shopDomain} onChange={(e) => setShopDomain(e.target.value)} className="h-8 w-56 bg-[#0f1219] border-white/10 text-xs" data-testid="shopify-domain-input" />
+            <Input placeholder="Client ID" value={shopClientId} onChange={(e) => setShopClientId(e.target.value)} className="h-8 w-56 bg-[#0f1219] border-white/10 text-xs" data-testid="shopify-clientid-input" />
+            <Input placeholder="API Secret key (shpss_…)" type="password" value={shopClientSecret} onChange={(e) => setShopClientSecret(e.target.value)} className="h-8 w-64 bg-[#0f1219] border-white/10 text-xs" data-testid="shopify-secret-input" />
+            <Button size="sm" onClick={() => connectShopify.mutate()} disabled={connectShopify.isPending} className="h-8 bg-amber-400 text-black" data-testid="shopify-connect-btn">{connectShopify.isPending ? "Connecting…" : "Connect"}</Button>
+          </div>
+        )}
+      </Card>
       <Card className="bg-[#141821] border-white/5 p-4" data-testid="fin-shopify-card">
-        <p className="text-sm font-medium text-slate-200 mb-1">Net Sales Source — Shopify (authoritative)</p>
-        <p className="text-xs text-slate-500 mb-3">Net Sales must come from Shopify (Gross − Discounts − Sales Reversals). No Shiprocket fallback — if unset, Net Profit is withheld as INCOMPLETE.</p>
+        <p className="text-sm font-medium text-slate-200 mb-1">Manual Net Sales fallback (Shopify)</p>
+        <p className="text-xs text-slate-500 mb-3">Used ONLY when Shopify is not connected. Enter the exact Shopify Net Sales figure (Gross − Discounts − Reversals). Still a Shopify value — never a Shiprocket fallback. Leave blank to force "unavailable".</p>
         <div className="flex items-center gap-2">
           <span className="text-xs text-slate-400">Shopify Net Sales (₹) for the selected period</span>
           <Input type="number" value={shopifyNs} onChange={(e) => setShopifyNs(e.target.value)} placeholder={s?.shopify_net_sales ?? "e.g. 758958"} className="w-40 h-8 bg-[#0f1219] border-white/10" data-testid="fin-shopify-input" />
@@ -150,7 +177,7 @@ export default function FinancialDashboard() {
       <div className="flex items-center gap-3">
         <div className="h-9 w-9 rounded-lg bg-amber-400/15 text-amber-300 grid place-items-center"><Calculator className="h-5 w-5" /></div>
         <div><h2 className="text-xl font-semibold tracking-tight">Financial Engine</h2>
-          <p className="text-sm text-slate-500">Shiprocket (operational) + Meta (advertising) + internal inputs · No Shopify · No Razorpay</p></div>
+          <p className="text-sm text-slate-500">Shiprocket (operational) + Meta (advertising) + Shopify (Net Sales only) + internal inputs · No Razorpay</p></div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -199,7 +226,7 @@ export default function FinancialDashboard() {
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" data-testid="fin-kpi-grid">
             <KPI l="Gross Order Value" v={inr(rev.gross_order_value?.amount)} sub="Shiprocket · order date" testid="fin-gross" />
-            <KPI l="Net Sales" v={inr(rev.net_sales?.amount)} sub={rev.net_sales?.definition} testid="fin-netsales" />
+            <KPI l="Net Sales — Shopify" v={rev.net_sales?.available ? inr(rev.net_sales?.amount) : <span className="text-red-300 italic text-sm">Net Sales unavailable</span>} sub={rev.net_sales?.available ? `Shopify · ${rev.net_sales?.method === "live_shopify_api" ? "live API" : "manual entry"} · order-created date` : (rev.net_sales?.error || "connect Shopify")} testid="fin-netsales" />
             <KPI l="Customer Payments Received" v={inr(pay.received?.amount)} sub="Shiprocket · not revenue" testid="fin-recv" />
             <KPI l="Customer Payments Pending" v={inr(pay.pending?.amount)} testid="fin-pending" />
             <KPI l="Orders" v={o.count} testid="fin-orders" />
