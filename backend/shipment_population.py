@@ -321,18 +321,26 @@ async def read_status_map(user=Depends(get_current_user)):
 import asyncio
 
 
-async def enrich_values(limit: int = None, only_missing: bool = True):
+async def enrich_values(limit: int = None, only_missing: bool = True, recent_days: int = None):
     """Fetch each shipment's Shiprocket order (/orders/show/{sr_order_id}) → channel_order_id +
-    order total, persisted so Shopify + Shiprocket value reconciliation can run. Idempotent."""
+    order total + product line items, persisted so Shopify + Shiprocket value reconciliation and
+    per-SKU COGS can run. Idempotent. When recent_days is set, shipments created within that
+    window are ALSO re-checked (so late-arriving channel value / line items refresh)."""
     from shiprocket_integration import _get_config, _sr
     cfg = await _get_config()
     if not cfg:
         return {"error": "Shiprocket not connected"}
     q = {"source_system": "shiprocket"}
     if only_missing:
-        # fetch shipments still missing channel-order enrichment OR product line items
-        q["$or"] = [{"sr_channel_order_id": {"$exists": False}},
-                    {"line_items": {"$exists": False}}]
+        # shipments still missing channel-order enrichment OR product line items,
+        # plus (optionally) any recent shipment so late-arriving info is refreshed.
+        conds = [{"sr_channel_order_id": {"$exists": False}},
+                 {"line_items": {"$exists": False}}]
+        if recent_days:
+            from datetime import date, timedelta
+            cutoff = (date.today() - timedelta(days=recent_days)).isoformat()
+            conds.append({"shipment_date": {"$gte": cutoff}})
+        q["$or"] = conds
     ships = await db.shipments.find(q, {"raw_payload": 0}).to_list(300000)
     if limit:
         ships = ships[:limit]

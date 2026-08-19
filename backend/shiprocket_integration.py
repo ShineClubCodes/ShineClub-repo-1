@@ -707,7 +707,9 @@ async def _run_sync(incremental: bool):
     if status_val in ("success", "partial"):
         try:
             from shipment_population import enrich_values
-            await enrich_values(only_missing=True)          # only new/unenriched shipments
+            # Re-check all still-missing shipments PLUS any shipment from the last 45 days, so
+            # late-arriving channel order value / line items refresh on existing recent shipments.
+            await enrich_values(only_missing=True, recent_days=45)
             await db.reconciliation_cache.delete_many({})   # bust population + realized caches
             await db.shopify_ns_cache.delete_many({})
         except Exception as _e:
