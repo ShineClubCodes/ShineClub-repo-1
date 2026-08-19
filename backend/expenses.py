@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 from database import db, now_iso, to_oid
 from auth import get_current_user
+import expense_classification as exp_cls
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +241,9 @@ async def create_expense(payload: ExpenseIn, user=Depends(get_current_user)):
     data["expense_type"] = ai.get("expense_type", "operating")
     if not data.get("category"):
         data["category"] = ai["category"]
+    # store the raw category so the authoritative service classifies live; pnl_bucket
+    # is set ONLY on manual override (via /finance/expenses/{id}/classify).
+    data["orig_category"] = payload.category or None
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
     res = await db.expenses.insert_one(data)
@@ -339,10 +343,11 @@ async def import_expenses(file: UploadFile = File(...), mode: str = Form("append
     is_partner_file = bool(c_hamza and c_abdullah)
     rows = []
 
-    def rec(desc, amount, source_type, paid_by, date, notes):
+    def rec(desc, amount, source_type, paid_by, date, notes, orig_category=None):
         return {"description": str(desc).strip(), "amount": float(amount),
                 "source_type": source_type, "paid_by": paid_by,
-                "date": date, "notes": (str(notes).strip() if notes and str(notes) != "nan" else None)}
+                "date": date, "notes": (str(notes).strip() if notes and str(notes) != "nan" else None),
+                "orig_category": (str(orig_category).strip() if orig_category and str(orig_category) != "nan" else None)}
 
     for _, row in df.iterrows():
         desc = row.get(desc_col)
@@ -352,6 +357,8 @@ async def import_expenses(file: UploadFile = File(...), mode: str = Form("append
             continue
         date = _to_iso_date(row.get(c_date)) if c_date else None
         notes = row.get(c_notes) if c_notes else None
+        # raw sheet category (meaningful on the partner register; == desc on company sheet)
+        orig_cat = row.get(c_category) if (c_category and c_category != desc_col) else None
 
         if is_partner_file:
             # each partner column represents that partner's own contribution for the row
@@ -359,17 +366,17 @@ async def import_expenses(file: UploadFile = File(...), mode: str = Form("append
             abd = _to_amount(row.get(c_abdullah))
             total = _to_amount(row.get(c_total)) if c_total else 0.0
             if ham > 0:
-                rows.append(rec(desc, ham, "partner_personal", "Hamza", date, notes))
+                rows.append(rec(desc, ham, "partner_personal", "Hamza", date, notes, orig_cat))
             if abd > 0:
-                rows.append(rec(desc, abd, "partner_personal", "Abdullah", date, notes))
+                rows.append(rec(desc, abd, "partner_personal", "Abdullah", date, notes, orig_cat))
             if ham <= 0 and abd <= 0 and total > 0:
                 paid = str(row.get(c_paidby, "")).strip() if c_paidby else ""
-                rows.append(rec(desc, total, "partner_personal", paid or None, date, notes))
+                rows.append(rec(desc, total, "partner_personal", paid or None, date, notes, orig_cat))
         else:
             amt = _to_amount(row.get(c_amount)) if c_amount else _to_amount(row.get(c_total))
             if amt <= 0:
                 continue
-            rows.append(rec(desc, amt, "company_account", None, date, notes))
+            rows.append(rec(desc, amt, "company_account", None, date, notes, orig_cat))
 
     if not rows:
         raise HTTPException(status_code=400, detail="No valid expense rows found in the file")
@@ -441,6 +448,15 @@ async def expense_stats(source_type: str = "all", paid_by: str = "all",
     def cat_total(name):
         return round(sum(d.get("amount", 0) for d in docs if (d.get("category") or "") == name), 2)
 
+    # AUTHORITATIVE P&L classification (same service used by Financial Engine & dashboards)
+    pnl = defaultdict(lambda: {"count": 0, "amount": 0.0})
+    for d in docs:
+        b = exp_cls.bucket_of(d)
+        pnl[b]["count"] += 1
+        pnl[b]["amount"] += d.get("amount", 0)
+    pnl_buckets = {k: {"count": v["count"], "amount": round(v["amount"], 2)} for k, v in pnl.items()}
+    operating_total = round(pnl["operating"]["amount"], 2)
+
     # partner contributions
     pc = defaultdict(float)
     for d in docs:
@@ -509,10 +525,14 @@ async def expense_stats(source_type: str = "all", paid_by: str = "all",
         "cards": {
             "total": total, "this_month": this_month,
             "company": company, "partner": partner,
+            "operating": operating_total,
             "marketing": cat_total("Marketing & Advertising"),
             "inventory": cat_total("Inventory / Raw Material"),
             "shipping": cat_total("Shipping & Logistics"),
         },
+        "pnl_buckets": pnl_buckets,
+        "pnl_labels": exp_cls.BUCKET_LABELS,
+        "operating_total": operating_total,
         "category_breakdown": category_breakdown,
         "partner_contributions": {
             "partners": partners, "difference": difference, "message": contribution_message,
@@ -608,6 +628,8 @@ async def analyze(payload: dict = Body(default={}), user=Depends(get_current_use
         "Keep it tight and scannable (use plain text with clear headings)."
     )
     prompt = (f"Aggregated stats JSON:\n{json.dumps(stats.get('cards'))}\n"
+              f"P&L classification buckets (authoritative — 'operating' = Other Operating Expenses; "
+              f"inventory/shipping/meta/transfer are excluded from Net Profit):\n{json.dumps(stats.get('pnl_buckets'))}\n"
               f"Category breakdown:\n{json.dumps(stats.get('category_breakdown'))}\n"
               f"Partner contributions:\n{json.dumps(stats.get('partner_contributions'))}\n"
               f"Recurring:\n{json.dumps(stats.get('recurring'))}\n"
@@ -637,6 +659,7 @@ async def chat(payload: dict = Body(...), user=Depends(get_current_user)):
         "Never fabricate numbers. Be concise and specific, cite figures from the data."
     )
     prompt = (f"DATA — aggregated stats:\n{json.dumps(stats.get('cards'))}\n"
+              f"P&L classification buckets ('operating' = Other Operating Expenses; inventory/shipping/meta/transfer excluded):\n{json.dumps(stats.get('pnl_buckets'))}\n"
               f"Category breakdown:\n{json.dumps(stats.get('category_breakdown'))}\n"
               f"Partner contributions:\n{json.dumps(stats.get('partner_contributions'))}\n"
               f"Recurring:\n{json.dumps(stats.get('recurring'))}\n"

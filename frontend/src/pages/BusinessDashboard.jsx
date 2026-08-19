@@ -265,9 +265,10 @@ export default function BusinessDashboard() {
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <Stat l="Net Revenue After Charges" v={money(k.net_revenue_after_charges)} testid="ship-netafter" />
+            <Stat l="Other Operating Expenses" v={money(k.other_operating_expenses)} testid="ship-ooe" />
             <Stat l="Net Margin After Charges" v={money(k.net_margin_after_charges)} accent testid="ship-margin" />
           </div>
-          <p className="text-xs text-slate-500">Margin uses only charges attributable to matched orders (apples-to-apples with order revenue). NDR, VAS, freight-GST, fuel surcharge & adjustments are not itemised by the Shiprocket API.</p>
+          <p className="text-xs text-slate-500">Other Operating Expenses use the single authoritative expense classification (same figure as the Financial Engine) — every genuine business expense that is not inventory, shipping/Meta recharge or an internal transfer. Margin uses only charges attributable to matched orders. NDR, VAS, freight-GST, fuel surcharge & adjustments are not itemised by the Shiprocket API.</p>
 
           {/* RTO SHIPPING — dedicated */}
           <H>RTO Shipping — the return-leg freight that hits your P&amp;L</H>

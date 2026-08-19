@@ -38,25 +38,9 @@ DEFAULT_SETTINGS = {
     "shopify_net_sales": None,         # manual/imported Shopify Net Sales for the period; NO Shiprocket fallback
 }
 
-# Expense finance-classification. Only 'operating' is deducted from profit.
-FIN_CATEGORIES = ["inventory_purchase", "shiprocket_recharge", "meta_recharge", "operating", "other"]
-INCLUDE_IN_PROFIT = {"operating"}
-
-
-def classify_expense(description: str, stored: str = None) -> str:
-    if stored in FIN_CATEGORIES:
-        return stored
-    d = (description or "").lower()
-    if any(w in d for w in ("shiprocket", "ship rocket", "wallet recharge", "srwallet")):
-        return "shiprocket_recharge"
-    if any(w in d for w in ("meta", "facebook", "fb ads", "ad account", "ads recharge", "ads fund", "ad fund")):
-        return "meta_recharge"
-    if any(w in d for w in ("inventory", "stock purchase", "raw material", "vendor", "supplier", "goods purchase", "purchase order")):
-        return "inventory_purchase"
-    if any(w in d for w in ("salary", "payroll", "rent", "software", "subscription", "saas", "packaging",
-                            "professional", "office", "electricity", "internet", "accounting", "legal")):
-        return "operating"
-    return "other"       # uncategorized -> NOT included until explicitly classified
+# Expense finance-classification is delegated to the SINGLE authoritative service
+# (expense_classification.py). Only the OPERATING bucket is deducted from profit.
+import expense_classification as exp_cls
 
 DATE_FIELDS = {"order_date": "order_date", "delivery_date": "delivered_date", "rto_date": "rto_received_date"}
 DATE_LABELS = {"order_date": "Order Date", "delivery_date": "Delivery Date", "rto_date": "RTO Date"}
@@ -183,39 +167,42 @@ async def set_shopify_net_sales(payload: dict = Body(...), user=Depends(get_curr
     return await get_settings()
 
 
-# ---- Expense classification (cash transactions ≠ P&L) ----
+# ---- Expense classification (authoritative service; cash movements ≠ P&L) ----
 @finance_router.get("/expenses")
-async def list_expenses(user=Depends(get_current_user)):
-    rows = await db.expenses.find({}).sort("date", -1).to_list(20000)
-    out, by_cat = [], defaultdict(lambda: {"count": 0, "amount": 0.0})
-    for r in rows:
-        cat = classify_expense(r.get("description"), r.get("finance_category"))
-        inc = cat in INCLUDE_IN_PROFIT
-        by_cat[cat]["count"] += 1
-        by_cat[cat]["amount"] += r.get("amount") or 0
-        out.append({"id": str(r["_id"]), "date": r.get("date"), "description": r.get("description"),
-                    "amount": r.get("amount") or 0, "finance_category": cat, "include_in_profit": inc,
-                    "auto": r.get("finance_category") not in FIN_CATEGORIES, "source": r.get("source_type") or "manual",
-                    "notes": r.get("notes")})
+async def list_expenses(start: str = None, end: str = None, user=Depends(get_current_user)):
+    res = await exp_cls.compute_operating(db, start, end)
+    out = [{
+        "id": e["id"], "date": e["date"], "description": e["description"],
+        "amount": e["amount"], "finance_category": e["bucket"],
+        "bucket_label": e["bucket_label"], "include_in_profit": e["included_in_ooe"],
+        "auto": not e["manual_override"], "reason": e["reason"],
+        "source": e["source_type"], "orig_category": e["orig_category"],
+        "date_estimated": e["date_estimated"], "notes": None,
+    } for e in res["entries"]]
     return {"expenses": out,
-            "by_category": {k: {"count": v["count"], "amount": round(v["amount"], 2)} for k, v in by_cat.items()},
-            "operating_total": round(sum(e["amount"] for e in out if e["include_in_profit"]), 2),
-            "rules": {"inventory_purchase": "NO — enters stock; recognised via COGS when sold",
-                      "shiprocket_recharge": "NO — cash into wallet; actual freight comes from /shipments",
-                      "meta_recharge": "NO — funding; actual ad spend comes from Meta API",
-                      "operating": "YES — genuine operating expense",
-                      "other": "NO — until explicitly reclassified"}}
+            "by_category": res["by_bucket"],
+            "by_bucket": res["by_bucket"],
+            "operating_total": res["operating_total"],
+            "excluded": res["excluded"],
+            "labels": exp_cls.BUCKET_LABELS,
+            "rules": {b: exp_cls.REASONS[b] for b in exp_cls.BUCKETS}}
+
+
+@finance_router.get("/expense-audit")
+async def expense_audit(start: str = None, end: str = None, user=Depends(get_current_user)):
+    """Full classification audit — every expense with its P&L treatment + reason."""
+    return await exp_cls.audit(db, start, end)
 
 
 @finance_router.post("/expenses/{expense_id}/classify")
 async def classify(expense_id: str, payload: dict = Body(...), user=Depends(get_current_user)):
     from bson import ObjectId
-    cat = payload.get("finance_category")
-    if cat not in FIN_CATEGORIES:
-        raise HTTPException(status_code=400, detail=f"category must be one of {FIN_CATEGORIES}")
+    cat = payload.get("finance_category") or payload.get("pnl_bucket")
+    if cat not in exp_cls.BUCKETS:
+        raise HTTPException(status_code=400, detail=f"bucket must be one of {exp_cls.BUCKETS}")
     await db.expenses.update_one({"_id": ObjectId(expense_id)},
-                                 {"$set": {"finance_category": cat, "updated_at": now_iso()}})
-    return {"id": expense_id, "finance_category": cat, "include_in_profit": cat in INCLUDE_IN_PROFIT}
+                                 {"$set": {"pnl_bucket": cat, "updated_at": now_iso()}})
+    return {"id": expense_id, "finance_category": cat, "include_in_profit": exp_cls.included(cat)}
 
 
 # --------------------------------------------------------------------------- #
@@ -423,22 +410,19 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         warnings.append({"type": "gateway_fees_not_configured",
                          "message": "Payment Gateway Fees: Not configured — excluded from profit (treated as ₹0; configure to include)."})
 
-    # Other operating expenses — ONLY transactions classified as 'operating'.
-    # Inventory purchases / Shiprocket recharges / Meta recharges are cash movements, NOT P&L.
-    exp_rows = await db.expenses.find({"date": {"$gte": lo, "$lte": e.isoformat()}}, {"_id": 0}).to_list(20000)
-    exp_by_cat = defaultdict(float)
-    for x in exp_rows:
-        exp_by_cat[classify_expense(x.get("description"), x.get("finance_category"))] += x.get("amount") or 0
-    other_expenses = round(exp_by_cat.get("operating", 0.0), 2)
-    excluded_cash = {k: round(v, 2) for k, v in exp_by_cat.items() if k != "operating"}
-    unclassified = round(exp_by_cat.get("other", 0.0), 2)
-    if unclassified:
-        warnings.append({"type": "expense_classification_incomplete",
-                         "message": f"₹{unclassified} of expenses are Other/Uncategorised — excluded from profit until classified."})
+    # Other operating expenses — AUTHORITATIVE classification service (single source).
+    # Every genuine business expense that is NOT inventory / shipping recharge /
+    # Meta recharge / internal transfer is an Other Operating Expense. Same numbers
+    # used by the Business Dashboard, charts and AI summaries.
+    exp_agg = await exp_cls.compute_operating(db, lo, e.isoformat())
+    other_expenses = exp_agg["operating_total"]
+    excluded_cash = exp_agg["excluded"]
+    exp_by_bucket = exp_agg["by_bucket"]
     if excluded_cash:
         warnings.append({"type": "cash_movements_excluded",
-                         "message": "Inventory purchases / Shiprocket recharges / Meta recharges are cash movements, "
-                                    "excluded from profit (inventory recognised via COGS; freight via /shipments; ad spend via Meta)."})
+                         "message": "Inventory purchases / Shiprocket recharges / Meta recharges / internal transfers are "
+                                    "excluded from Other Operating Expenses (inventory via COGS; freight via /shipments; "
+                                    "ad spend via Meta; transfers are not expenses)."})
 
     # data-quality flags
     if cogs_missing_orders:
@@ -549,12 +533,14 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
                                    "meaning": "Gross COD collected FROM customers.", "in_pl": "NOT an expense — revenue money-flow only, kept separate.", "amount": cod_customer_collection},
                 "cod_handling_fee": {"field": "shipments.cod_fee ← /shipments charges.cod_charges",
                                      "meaning": "COD handling FEE charged BY Shiprocket TO the merchant.", "in_pl": "Contribution (COD Handling Fee) — deducted once.", "amount": ship["cod_charges"]},
-                "shiprocket_recharge": {"field": "expenses.finance_category = shiprocket_recharge",
-                                        "meaning": "Wallet top-up / cash funding into Shiprocket.", "in_pl": "EXCLUDED — cash movement; actual freight already captured from /shipments.", "amount": excluded_cash.get("shiprocket_recharge", 0.0)},
-                "meta_recharge": {"field": "expenses.finance_category = meta_recharge",
-                                  "meaning": "Meta ad-account top-up / cash funding.", "in_pl": "EXCLUDED — cash movement; actual spend captured from Meta API.", "amount": excluded_cash.get("meta_recharge", 0.0)},
-                "inventory_purchase": {"field": "expenses.finance_category = inventory_purchase",
-                                       "meaning": "Inventory acquisition (stock/cash movement).", "in_pl": "EXCLUDED — recognised via COGS when sold, never an extra P&L expense.", "amount": excluded_cash.get("inventory_purchase", 0.0)},
+                "shiprocket_recharge": {"field": "expenses → shipping bucket (classification service)",
+                                        "meaning": "Wallet top-up / cash funding into Shiprocket.", "in_pl": "EXCLUDED — cash movement; actual freight already captured from /shipments.", "amount": excluded_cash.get("shipping", 0.0)},
+                "meta_recharge": {"field": "expenses → meta bucket (classification service)",
+                                  "meaning": "Meta ad-account top-up / cash funding.", "in_pl": "EXCLUDED — cash movement; actual spend captured from Meta API.", "amount": excluded_cash.get("meta", 0.0)},
+                "inventory_purchase": {"field": "expenses → inventory bucket (classification service)",
+                                       "meaning": "Inventory acquisition (stock/cash movement).", "in_pl": "EXCLUDED — recognised via COGS when sold, never an extra P&L expense.", "amount": excluded_cash.get("inventory", 0.0)},
+                "internal_transfer": {"field": "expenses → transfer bucket (classification service)",
+                                      "meaning": "Internal transfer / capital movement (e.g. cash into bank).", "in_pl": "EXCLUDED — money merely moved; not a business expense.", "amount": excluded_cash.get("transfer", 0.0)},
             },
             "date_basis": {"shipping": DATE_LABEL, "orders_cogs_payments": DATE_LABELS[basis], "advertising": "Meta Ad Spend Date", "net_sales": "Shopify order-created date"},
         },
@@ -567,10 +553,12 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         "cod_handling_fee": {"amount": cod_handling_fee, "used_in_pl": cod_handling_fee,
                              "source": "Shiprocket /shipments (charges.cod_charges)",
                              "definition": "COD handling fee charged to the merchant — deducted once in Contribution."},
-        "other_expenses": {"amount": other_expenses, "source": "Internal (classified 'operating' only)",
+        "other_expenses": {"amount": other_expenses, "source": "Internal — authoritative expense classification (OPERATING bucket)",
                            "date_basis": "Expense Date", "excluded_cash_movements": excluded_cash,
-                           "unclassified": unclassified,
-                           "definition": "Σ expenses explicitly classified 'Actual Operating Expense'. Inventory/Shiprocket/Meta recharges excluded."},
+                           "by_bucket": exp_by_bucket, "operating_count": exp_agg["operating_count"],
+                           "by_source": exp_agg["by_source"],
+                           "definition": "Σ every genuine business expense classified as Other Operating Expense "
+                                         "(not inventory, shipping/Shiprocket recharge, Meta recharge, or internal transfer)."},
         "metrics": {
             "cpa": {"value": compute_cpa(base_ad_spend, cpa_den), "basis": f"Meta Spend ÷ {s['cpa_denominator']} ({cpa_den})"},
             "aov": {"value": compute_aov(ns_for_calc, aov_den) if net_sales_available else None, "revenue_basis": "Net Sales",

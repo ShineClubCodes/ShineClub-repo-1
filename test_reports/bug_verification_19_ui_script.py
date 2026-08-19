@@ -11,7 +11,7 @@ page.on("pageerror", lambda exc: page_errors.append(str(exc)))
 
 try:
     await page.set_viewport_size({"width": 1920, "height": 1080})
-    await page.goto("https://eshop-metrics.preview.emergentagent.com", wait_until="domcontentloaded")
+    await page.goto("https://profit-engine-271.preview.emergentagent.com", wait_until="domcontentloaded")
     await page.wait_for_timeout(1000)
 
     if await page.get_by_test_id("login-form").is_visible():

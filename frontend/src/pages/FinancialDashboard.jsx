@@ -56,7 +56,7 @@ function Settings() {
   const connectShopify = useMutation({ mutationFn: async () => (await api.post("/shopify/connect", { store_domain: shopDomain, client_id: shopClientId, client_secret: shopClientSecret })).data, onSuccess: (d) => { toast.success(`Shopify connected: ${d.shop_name || "store"}`); setShopClientSecret(""); qc.invalidateQueries({ queryKey: ["shopify-status"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); }, onError: (e) => toast.error(e?.response?.data?.detail || "Connect failed") });
   const disconnectShopify = useMutation({ mutationFn: async () => (await api.post("/shopify/disconnect")).data, onSuccess: () => { toast.success("Shopify disconnected"); qc.invalidateQueries({ queryKey: ["shopify-status"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
   const reclass = useMutation({ mutationFn: async ({ id, cat }) => (await api.post(`/finance/expenses/${id}/classify`, { finance_category: cat })).data, onSuccess: () => { toast.success("Reclassified"); qc.invalidateQueries({ queryKey: ["fin-expenses"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
-  const CATS = [["inventory_purchase", "Inventory Purchase"], ["shiprocket_recharge", "Shiprocket Recharge"], ["meta_recharge", "Meta Ads Recharge"], ["operating", "Actual Operating Expense"], ["other", "Other / Uncategorized"]];
+  const CATS = [["operating", "Other Operating Expense"], ["inventory", "Inventory / COGS"], ["shipping", "Shipping / Shiprocket"], ["meta", "Meta / Facebook Ads"], ["transfer", "Internal Transfer (not an expense)"]];
   const sel = (key, opts) => (
     <select value={s?.[key] ?? ""} onChange={(e) => save.mutate({ [key]: e.target.value })} className="h-8 rounded-md bg-[#0f1219] border border-white/10 text-slate-300 text-xs px-2" data-testid={`fin-set-${key}`}>
       {opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -136,20 +136,27 @@ function Settings() {
         </div>
       </Card>
       <Card className="bg-[#141821] border-white/5 p-4" data-testid="fin-expense-classify">
-        <p className="text-sm font-medium text-slate-200 mb-1">Expense Classification — only "Actual Operating Expense" hits profit</p>
-        <p className="text-xs text-slate-500 mb-3">Operating total (in profit): <b className="text-amber-300">{inr(exp?.operating_total)}</b>. Inventory / Shiprocket / Meta recharges are cash movements — excluded.</p>
+        <p className="text-sm font-medium text-slate-200 mb-1">Expense Classification — only "Other Operating Expense" hits Net Profit</p>
+        <p className="text-xs text-slate-500 mb-2">Every genuine business expense that is <b className="text-slate-300">not</b> inventory, a Shiprocket/shipping recharge, or a Meta/Facebook advertising recharge is an <b className="text-amber-300">Other Operating Expense</b>. Internal transfers / capital movements are not expenses at all. Override any row below.</p>
+        <div className="flex flex-wrap gap-3 mb-3 text-xs">
+          {Object.entries(exp?.by_bucket || {}).map(([b, v]) => (
+            <span key={b} className={`px-2 py-1 rounded ${b === "operating" ? "bg-amber-400/10 text-amber-300" : "bg-white/[0.03] text-slate-400"}`} data-testid={`fin-bucket-${b}`}>
+              {(exp?.labels?.[b] || b)}: <b>{inr(v.amount)}</b> ({v.count})
+            </span>
+          ))}
+        </div>
         <div className="max-h-80 overflow-auto"><Table>
-          <TableHeader><TableRow className="border-white/5 hover:bg-transparent">{["Date", "Description", "Amount", "Category", "In Profit?"].map((h) => <TableHead key={h} className="text-slate-400 text-xs">{h}</TableHead>)}</TableRow></TableHeader>
+          <TableHeader><TableRow className="border-white/5 hover:bg-transparent">{["Date", "Description", "Amount", "Classified As", "In Profit?"].map((h) => <TableHead key={h} className="text-slate-400 text-xs">{h}</TableHead>)}</TableRow></TableHeader>
           <TableBody>
-            {(exp?.expenses || []).slice(0, 200).map((x) => (
+            {(exp?.expenses || []).slice(0, 300).map((x) => (
               <TableRow key={x.id} className="border-white/5 text-xs">
-                <TableCell className="text-slate-500">{(x.date || "").slice(0, 10)}</TableCell>
-                <TableCell className="text-slate-300 max-w-[260px] truncate">{x.description}</TableCell>
+                <TableCell className="text-slate-500">{(x.date || "").slice(0, 10)}{x.date_estimated && <span className="ml-1 text-[9px] text-amber-400/70">est.</span>}</TableCell>
+                <TableCell className="text-slate-300 max-w-[260px] truncate" title={x.description}>{x.description}</TableCell>
                 <TableCell className="tabular-nums">{inr(x.amount)}</TableCell>
                 <TableCell>
                   <select value={x.finance_category} onChange={(e) => reclass.mutate({ id: x.id, cat: e.target.value })} className="h-7 rounded bg-[#0f1219] border border-white/10 text-slate-300 text-xs px-1" data-testid={`fin-expense-cat-${x.id}`}>
                     {CATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                  </select>{x.auto && <span className="ml-1 text-[10px] text-slate-500">auto</span>}
+                  </select>{x.auto ? <span className="ml-1 text-[10px] text-slate-500">auto</span> : <span className="ml-1 text-[10px] text-amber-400">manual</span>}
                 </TableCell>
                 <TableCell>{x.include_in_profit ? <span className="text-emerald-400">YES</span> : <span className="text-slate-500">NO</span>}</TableCell>
               </TableRow>
@@ -168,6 +175,7 @@ export default function FinancialDashboard() {
   const [start, end] = period(preset);
   const { data, isLoading } = useQuery({ queryKey: ["fin-report", start, end, basis], queryFn: async () => (await api.get("/finance/report", { params: { start, end, date_basis: basis } })).data });
   const { data: recon } = useQuery({ queryKey: ["fin-recon", start, end], queryFn: async () => (await api.get("/finance/reconciliation-orders", { params: { start, end } })).data, enabled: tab === "reconciliation" });
+  const { data: audit } = useQuery({ queryKey: ["fin-audit", start, end], queryFn: async () => (await api.get("/finance/expense-audit", { params: { start, end } })).data, enabled: tab === "dashboard" });
 
   const r = data || {};
   const rev = r.revenue || {}; const o = r.orders || {}; const pay = r.payments || {}; const m = r.metrics || {}; const p = r.profitability || {};
@@ -264,7 +272,39 @@ export default function FinancialDashboard() {
             </div>
           </Card>
 
-          {/* Shipping Reconciliation */}
+          {/* Expense Classification Audit — authoritative, respects the selected period */}
+          {audit && (
+            <Card className="bg-[#141821] border-white/5 p-5" data-testid="fin-expense-audit">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <p className="text-sm font-medium text-slate-200">Other Operating Expenses — Classification Audit</p>
+                <span className="text-xs text-slate-400">Total in profit: <b className="text-amber-300">{inr(audit.operating_total)}</b> · {audit.operating_count} entries</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mb-3">Single authoritative classification used across every dashboard, report and chart. Every genuine business expense that is not inventory / shipping recharge / Meta recharge / internal transfer is an Other Operating Expense. Period {r.period?.start} → {r.period?.end}.</p>
+              <div className="flex flex-wrap gap-2 mb-3 text-[11px]">
+                {Object.entries(audit.by_bucket || {}).map(([b, v]) => (
+                  <span key={b} className={`px-2 py-1 rounded ${b === "operating" ? "bg-amber-400/10 text-amber-300" : "bg-white/[0.03] text-slate-400"}`} data-testid={`audit-bucket-${b}`}>
+                    {(audit.labels?.[b] || b)}: <b>{inr(v.amount)}</b> ({v.count})
+                  </span>
+                ))}
+              </div>
+              <div className="overflow-x-auto max-h-[420px]"><Table>
+                <TableHeader className="sticky top-0 bg-[#141821]"><TableRow className="border-white/5 hover:bg-transparent">{["Date", "Description / Category", "Amount", "Classified As", "In OOE?", "Reason"].map((h) => <TableHead key={h} className="text-slate-400 text-xs whitespace-nowrap">{h}</TableHead>)}</TableRow></TableHeader>
+                <TableBody>
+                  {(audit.rows || []).map((x) => (
+                    <TableRow key={x.id} className="border-white/5 text-xs">
+                      <TableCell className="text-slate-500 whitespace-nowrap">{(x.date || "—").slice(0, 10)}{x.date_estimated && <span className="ml-1 text-[9px] text-amber-400/70">est.</span>}</TableCell>
+                      <TableCell className="text-slate-300 max-w-[240px] truncate" title={`${x.description}${x.orig_category ? " · " + x.orig_category : ""}`}>{x.description}{x.orig_category && <span className="text-slate-500"> · {x.orig_category}</span>}</TableCell>
+                      <TableCell className="tabular-nums">{inr(x.amount)}</TableCell>
+                      <TableCell><Badge variant="outline" className={x.bucket === "operating" ? "bg-amber-500/15 text-amber-300 border-amber-500/25 text-[10px]" : "bg-slate-500/15 text-slate-400 border-slate-500/25 text-[10px]"}>{x.bucket_label}</Badge>{x.manual_override && <span className="ml-1 text-[9px] text-amber-400">manual</span>}</TableCell>
+                      <TableCell>{x.included_in_ooe ? <span className="text-emerald-400">YES</span> : <span className="text-slate-500">NO</span>}</TableCell>
+                      <TableCell className="text-slate-500 max-w-[280px]">{x.reason}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table></div>
+              {audit.transfers_excluded > 0 && <p className="text-[11px] text-slate-500 mt-2">Internal transfers / capital movements excluded (not expenses): <b className="text-slate-300">{inr(audit.transfers_excluded)}</b>.</p>}
+            </Card>
+          )}
           {r.shipping_reconciliation && (
             <Card className="bg-[#141821] border-white/5 p-5" data-testid="fin-shipping-recon">
               <p className="text-sm font-medium text-slate-200 mb-1">Shiprocket Shipping Reconciliation</p>

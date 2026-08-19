@@ -5,7 +5,7 @@ import os
 import requests
 import pytest
 
-BASE = os.environ.get("REACT_APP_BACKEND_URL", "https://eshop-metrics.preview.emergentagent.com").rstrip("/")
+BASE = os.environ.get("REACT_APP_BACKEND_URL", "https://profit-engine-271.preview.emergentagent.com").rstrip("/")
 EMAIL = "shop.shineclub@gmail.com"
 PASSWORD = "ShineClub@2026"
 START, END = "2024-01-01", "2026-12-31"

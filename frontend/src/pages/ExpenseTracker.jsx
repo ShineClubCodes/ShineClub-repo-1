@@ -107,6 +107,7 @@ export default function ExpenseTracker() {
   const pc = stats?.partner_contributions || { partners: [] };
   const kpi = [
     { l: "Total Expenses", v: cards.total, testid: "card-total" },
+    { l: "Other Operating Exp. (P&L)", v: cards.operating, testid: "card-operating" },
     { l: "This Month", v: cards.this_month, testid: "card-month" },
     { l: "Company Account", v: cards.company, testid: "card-company" },
     { l: "Partner Expenses", v: cards.partner, testid: "card-partner" },

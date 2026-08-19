@@ -8,7 +8,7 @@ import sys
 import requests
 
 
-BASE_URL = os.environ.get("TEST_BASE_URL", "https://eshop-metrics.preview.emergentagent.com")
+BASE_URL = os.environ.get("TEST_BASE_URL", "https://profit-engine-271.preview.emergentagent.com")
 API = f"{BASE_URL.rstrip('/')}/api"
 EMAIL = os.environ.get("TEST_ADMIN_EMAIL", "shop.shineclub@gmail.com")
 PASSWORD = os.environ.get("TEST_ADMIN_PASSWORD", "ShineClub@2026")

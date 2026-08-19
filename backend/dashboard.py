@@ -14,6 +14,7 @@ from database import db
 from auth import get_current_user
 from shiprocket_integration import RTO_STATUSES
 from shipping import compute_shipping
+import expense_classification as exp_cls
 
 dashboard_router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -241,6 +242,13 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
 
     total_expenses = round(sum(e.get("amount") or 0 for e in expenses), 2)
 
+    # AUTHORITATIVE Other Operating Expenses — the SAME classification service used
+    # by the Financial Engine. Only the OPERATING bucket counts; inventory / shipping
+    # recharge / Meta recharge / internal transfers are excluded (no double counting).
+    oe = await exp_cls.compute_operating(db, start.isoformat(), end.isoformat())
+    other_operating_expenses = oe["operating_total"]
+    expense_by_bucket = oe["by_bucket"]
+
     def cat(n):
         return round(sum(e.get("amount") or 0 for e in expenses if (e.get("category") or "") == n), 2)
 
@@ -284,11 +292,13 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
         "other_charges": None,
         # expenses
         "total_expenses": total_expenses,
+        # AUTHORITATIVE Other Operating Expenses (same as Financial Engine)
+        "other_operating_expenses": other_operating_expenses,
         "ad_spend": ad_spend if ad_spend else (0 if total_expenses else None),
         # margin uses ONLY charges attributable to the matched orders (apples-to-apples)
         "net_revenue_after_charges": (round(net_revenue - (S["fwd_matched"] + S["rto_matched"]), 2)
                                       if (has_orders and shipping_available) else None),
-        "net_margin_after_charges": (round(net_revenue - (S["fwd_matched"] + S["rto_matched"] + S["cod_matched"]) - total_expenses, 2)
+        "net_margin_after_charges": (round(net_revenue - (S["fwd_matched"] + S["rto_matched"] + S["cod_matched"]) - other_operating_expenses, 2)
                                      if has_orders else None),
     }
 
@@ -386,6 +396,11 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
         "couriers": courier_rows, "products": product_rows,
         "alerts": alerts, "rto_threshold": threshold,
         "series": series, "expense_categories": expense_categories,
+        "expense_by_bucket": expense_by_bucket,
+        "operating_expenses": {"amount": other_operating_expenses, "count": oe["operating_count"],
+                               "by_source": oe["by_source"], "excluded": oe["excluded"],
+                               "definition": "Authoritative Other Operating Expenses (classification service). "
+                                             "Inventory / shipping recharge / Meta recharge / internal transfers excluded."},
         "shipping_available": shipping_available,
         "shipping_source": "Actual Shiprocket freight/RTO/COD charges from the /shipments API.",
         "shipping_note": (SHIPPING_NOTE if not shipping_available else
