@@ -1,0 +1,40 @@
+{
+  "summary": "Iteration 17 — Shopify↔Shiprocket ORDER-LEVEL reconciliation layer. Backend: added tests/conftest.py to load .env; all 54 pytest tests pass (test_reconciliation 10, test_shipping_reconciliation, test_cod_fee, test_finance). Also wrote 9-test end-to-end API suite hitting the public REACT_APP_BACKEND_URL — 9/9 pass. Verified: GET /recon/settings default rule 'delivered' with 3 available_rules; GET /recon/summary returns 3 DISTINCT metrics (Shopify ₹7,59,857 / Shipped ₹3,11,461 / Realized ₹1,70,632); funnel is the exact 8-stage ordered list; difference_explained.shopify_minus_realized ≈ shopify_net − realized with all 5 components (cancelled/rto/refunded_reversals/in_transit_pending/unmatched); GET /recon/orders?status=delivered|rto|cancelled|unmatched|in_transit each returns correctly-filtered rows carrying full Shopify+Shiprocket mapping (shopify_order_id, order_number, net_sales, refunds, financial_status, shiprocket_channel_order_id, shipment_id, shipment_status, shipped_date, forward_freight, rto_freight, cod_handling_fee, reconciliation_status, is_realized); POST /recon/settings {shipped_excl_rto} → realized rises from ₹1.7L to a higher value AND /finance/report immediately reflects it (reset back to delivered after); /finance/report.net_sales_method == 'order_level_realized', revenue.net_sales.amount == realized_net_sales, exposes shopify_net_sales/shipped_sales/realized_rule/realized_rule_label/difference_explained; profitability numbers are numeric (negative under 'delivered' as expected). REGRESSION intact: shipping forward ₹1,15,363 / rto ₹16,061 / total ₹1,31,424, shipping_reconciliation.reconciled=true, difference_unreconciled=0, /api/dashboard KPIs equal, COD handling fee ₹28,905 once. Persistent order_reconciliation mapping populated (channel_order_id == order_number verified e.g. row['shiprocket_channel_order_id']==row['order_number']). Frontend: login → nav-reconciliation → page loads with recon-shopify-net, recon-shipped, recon-realized (Realized highlighted amber), recon-rule-card with recon-rule-select (3 options), recon-funnel (all 8 stages with counts+₹), recon-diff (5 components), clicking recon-stage-delivered shows recon-orders-table with 176 rows and the required columns (Shopify# | Date | Net Sales | Refunds | Fin. | SR Channel ID | Shipment | Fwd | RTO | COD Fee | Status | Realized). No console errors on the Reconciliation page (401s seen on landing are pre-login /auth/me checks; chart width warnings are pre-existing dashboard cosmetic).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Sidebar", "issues": ["'Reconciliation' link appears twice — once in the primary nav (nav-reconciliation, near top) and once under the lower 'RECONCILIATION' section. Consider deduplicating."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_reconciliation.py",
+    "/app/backend/tests/test_shipping_reconciliation.py",
+    "/app/backend/tests/test_cod_fee.py",
+    "/app/backend/tests/test_finance.py",
+    "/app/backend/tests/test_recon_api_e2e.py",
+    "/app/backend/tests/conftest.py"
+  ],
+  "action_items": [
+    "(Optional cosmetic) Remove the duplicate 'Reconciliation' item under the RECONCILIATION sidebar section since the top-level nav-reconciliation already exposes the page.",
+    "(Optional) Suppress recharts width(-1)/height(-1) warnings on Dashboard by giving a minWidth/minHeight or a fixed aspect on ResponsiveContainer — not blocking."
+  ],
+  "critical_code_review_comments": [
+    "reconciliation.py is well-structured: evaluate_order (pure classifier) + build_reconciliation (pure aggregator) are unit-testable and decoupled from IO — good.",
+    "REALIZED_RULES is a clean pluggable registry; get_realized_net_sales cleanly wires reconciliation into finance without duplicating logic. 12-line reconciliation_cache with 15-min TTL prevents hammering Shopify.",
+    "Persistence is per-Shopify-order upsert into order_reconciliation — idempotent and matches spec.",
+    "Regression on shipping/COD confirmed unchanged; no signs of double counting.",
+    "Minor: /api/dashboard returns shipping totals as plain floats while /api/finance/report wraps them in {amount,source,date_basis}. Not a bug, but naming asymmetry between endpoints could be normalized long-term."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (NEW — loads /app/backend/.env for pytest so MONGO_URL is available)",
+    "/app/backend/tests/test_recon_api_e2e.py (NEW — 9 end-to-end API tests against public URL)"
+  ],
+  "success_rate": {"backend": "100% (54/54 pytest + 9/9 e2e = 63/63)", "frontend": "100% on the Reconciliation screen"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (cookie auth via /api/auth/login)",
+  "seed_data_creation": "None — used live Shopify/Shiprocket data as instructed.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Order-level reconciliation is fully verified end-to-end. Live numbers on 2024-01-01..2026-12-31: Shopify ₹7,59,857 (940 orders), Shipped ₹3,11,461 (312), Delivered/Realized ₹1,70,632 (176), Matched 373, RTO 38/₹36,530, Cancelled 131/₹649, Refunded 130. Difference ₹5,89,225 with unmatched≈₹4,22,271 (many Shopify orders never pushed to SR). Shipping regression: forward ₹1,15,363 / rto ₹16,061 / total ₹1,31,424 / COD fee ₹28,905. Use /app/backend/tests/test_recon_api_e2e.py as a regression suite for future iterations. Only cosmetic issue: duplicate 'Reconciliation' in sidebar."
+}

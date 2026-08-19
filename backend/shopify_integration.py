@@ -322,13 +322,58 @@ async def get_net_sales(start_iso: str, end_iso: str, force: bool = False):
             "period": {"start": start_iso, "end": end_iso}, "cached": False}
 
 
-@shopify_router.get("/net-sales")
-async def net_sales_endpoint(start: str = None, end: str = None, refresh: bool = False,
-                             user=Depends(get_current_user)):
-    """Preview/verify the Shopify Net Sales figure for a period (also used by the UI)."""
-    today = date.today()
-    e = end or today.isoformat()
-    st = start or (today - timedelta(days=364)).isoformat()
-    res = await get_net_sales(st, e, force=refresh)
-    res["definition"] = "Net Sales = Gross Sales − Discounts − Returns (excludes tax & shipping); Shopify order-created date, shop timezone."
-    return res
+def _to_f(v):
+    try:
+        return round(float(v), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+async def fetch_orders(start_iso: str, end_iso: str) -> list:
+    """Order-level Shopify commercial/financial data for reconciliation (NO customer PII).
+    Matches Shiprocket via order_number ↔ Shiprocket external_order_id."""
+    cfg = await _get_config()
+    if not cfg or cfg.get("status") != "connected" or cfg.get("orders_access") is False:
+        return None
+    tz = ZoneInfo(cfg.get("iana_timezone") or "UTC")
+    start_dt = datetime.fromisoformat(start_iso).replace(tzinfo=tz)
+    end_dt = (datetime.fromisoformat(end_iso) + timedelta(days=1)).replace(tzinfo=tz) - timedelta(seconds=1)
+    params = {
+        "status": "any", "created_at_min": start_dt.isoformat(), "created_at_max": end_dt.isoformat(),
+        "limit": 250,
+        "fields": "id,order_number,name,created_at,cancelled_at,financial_status,fulfillment_status,"
+                  "current_subtotal_price,subtotal_price,total_discounts,current_total_price,total_price,"
+                  "line_items,refunds,test",
+    }
+    out, page_info, pages = [], None, 0
+    while True:
+        p = dict(params) if not page_info else {"limit": 250, "page_info": page_info, "fields": params["fields"]}
+        r = await _sf_get(cfg, "orders.json", p)
+        for o in r.json().get("orders", []):
+            if o.get("test"):
+                continue
+            lis = o.get("line_items") or []
+            gross = round(sum(_to_f(li.get("price")) * int(li.get("quantity") or 0) for li in lis), 2)
+            net = _to_f(o.get("current_subtotal_price"))
+            sub = _to_f(o.get("subtotal_price"))
+            out.append({
+                "shopify_order_id": str(o.get("id")),
+                "order_number": o.get("order_number"),
+                "name": o.get("name"),
+                "order_date": (o.get("created_at") or "")[:10],
+                "created_at": o.get("created_at"),
+                "cancelled_at": o.get("cancelled_at"),
+                "financial_status": o.get("financial_status"),
+                "fulfillment_status": o.get("fulfillment_status"),
+                "gross_sales": gross,
+                "discounts": _to_f(o.get("total_discounts")),
+                "net_sales": net,
+                "refunds": round(max(sub - net, 0.0), 2),
+                "line_items": [{"sku": str(li.get("sku") or ""), "name": li.get("title") or li.get("name"),
+                                "quantity": int(li.get("quantity") or 0)} for li in lis],
+            })
+        page_info = _parse_link_next(r.headers.get("Link") or r.headers.get("link"))
+        pages += 1
+        if not page_info or pages >= 200:
+            break
+    return out

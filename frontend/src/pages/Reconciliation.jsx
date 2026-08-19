@@ -1,0 +1,143 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import api from "@/lib/api";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { toast } from "sonner";
+import { Loader2, GitCompareArrows, Info } from "lucide-react";
+
+const inr = (n) => (n === null || n === undefined) ? "—" : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
+
+function period(preset) {
+  const t = new Date(); const iso = (d) => d.toISOString().slice(0, 10);
+  if (preset === "month") return [iso(new Date(t.getFullYear(), t.getMonth(), 1)), iso(t)];
+  if (preset === "last_month") return [iso(new Date(t.getFullYear(), t.getMonth() - 1, 1)), iso(new Date(t.getFullYear(), t.getMonth(), 0))];
+  if (preset === "last3") { const s = new Date(t); s.setMonth(t.getMonth() - 3); return [iso(s), iso(t)]; }
+  if (preset === "year") return [iso(new Date(t.getFullYear(), 0, 1)), iso(t)];
+  return ["2024-01-01", "2026-12-31"];
+}
+const PRESETS = [["month", "This Month"], ["last_month", "Last Month"], ["last3", "Last 3M"], ["year", "This Year"], ["all", "All"]];
+
+function Metric({ l, v, sub, accent, testid }) {
+  return (
+    <Card data-testid={testid} className={`p-4 border-white/5 ${accent ? "bg-amber-400/[0.06]" : "bg-[#141821]"}`}>
+      <p className="text-[11px] uppercase tracking-wide text-slate-500">{l}</p>
+      <p className={`mt-1.5 text-xl font-semibold tabular-nums ${accent ? "text-amber-300" : "text-slate-100"}`}>{v}</p>
+      {sub && <p className="text-[10px] text-slate-500 mt-0.5">{sub}</p>}
+    </Card>
+  );
+}
+
+export default function Reconciliation() {
+  const qc = useQueryClient();
+  const [preset, setPreset] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [start, end] = period(preset);
+  const { data: settings } = useQuery({ queryKey: ["recon-settings"], queryFn: async () => (await api.get("/recon/settings")).data });
+  const { data, isLoading } = useQuery({ queryKey: ["recon-summary", start, end], queryFn: async () => (await api.get("/recon/summary", { params: { start, end } })).data });
+  const { data: orders } = useQuery({ queryKey: ["recon-orders", start, end, statusFilter], queryFn: async () => (await api.get("/recon/orders", { params: { start, end, status: statusFilter || undefined } })).data, enabled: !!statusFilter });
+  const setRule = useMutation({ mutationFn: async (rule) => (await api.post("/recon/settings", { realized_rule: rule })).data, onSuccess: () => { toast.success("Realized-sale rule updated"); qc.invalidateQueries({ queryKey: ["recon-settings"] }); qc.invalidateQueries({ queryKey: ["recon-summary"] }); qc.invalidateQueries({ queryKey: ["recon-orders"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
+
+  const m = data?.metrics || {};
+  const diff = data?.difference_explained || {};
+
+  return (
+    <div className="space-y-6" data-testid="reconciliation-page">
+      <div className="flex items-center gap-3">
+        <div className="h-9 w-9 rounded-lg bg-amber-400/15 text-amber-300 grid place-items-center"><GitCompareArrows className="h-5 w-5" /></div>
+        <div><h2 className="text-xl font-semibold tracking-tight">Order Reconciliation</h2>
+          <p className="text-sm text-slate-500">Shopify (commercial) ↔ Shiprocket (logistics), matched per order · Realized Net Sales drives profit</p></div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {PRESETS.map(([id, l]) => <Button key={id} size="sm" variant={preset === id ? "default" : "outline"} onClick={() => setPreset(id)} className={preset === id ? "bg-slate-200 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`recon-period-${id}`}>{l}</Button>)}
+      </div>
+
+      {/* Realized-sale rule — prominent + configurable */}
+      <Card className="bg-[#141821] border-amber-400/20 p-4" data-testid="recon-rule-card">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-sm font-medium text-amber-300">Realized-sale rule:</span>
+          <select value={settings?.realized_rule || "delivered"} onChange={(e) => setRule.mutate(e.target.value)} className="h-8 rounded-md bg-[#0f1219] border border-white/10 text-slate-200 text-xs px-2" data-testid="recon-rule-select">
+            {(settings?.available_rules || []).map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}
+          </select>
+          <span className="text-xs text-slate-400 flex-1 min-w-[240px]">{settings?.rule_label}</span>
+        </div>
+      </Card>
+
+      {isLoading ? <div className="grid place-items-center h-40 text-slate-400"><Loader2 className="h-6 w-6 animate-spin" /></div>
+        : !data?.available ? (
+          <Card className="bg-red-500/[0.08] border-red-500/25 p-5 text-red-200 text-sm" data-testid="recon-unavailable">{data?.reason || "Reconciliation unavailable — connect Shopify."}</Card>
+        ) : (
+          <>
+            {/* Three revenue metrics */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" data-testid="recon-metrics">
+              <Metric l="Shopify Net Sales" v={inr(m.shopify_net_sales)} sub="Aggregate — all orders" testid="recon-shopify-net" />
+              <Metric l="Shipped Sales" v={inr(m.shipped_sales)} sub="Orders confirmed shipped by Shiprocket" testid="recon-shipped" />
+              <Metric l="Realized Net Sales" v={inr(m.realized_net_sales)} accent sub={`Rule: ${data.rule} · drives profit`} testid="recon-realized" />
+            </div>
+
+            {/* Funnel */}
+            <Card className="bg-[#141821] border-white/5 p-5" data-testid="recon-funnel">
+              <p className="text-sm font-medium text-slate-200 mb-3">Reconciliation Funnel</p>
+              <div className="space-y-1.5">
+                {(data.funnel || []).map((f, i) => (
+                  <button key={i} onClick={() => setStatusFilter(({ "Delivered": "delivered", "RTO": "rto", "Cancelled": "cancelled", "Refunded": "refunded", "Shipped": "in_transit" })[f.stage] || "")} className="w-full flex items-center justify-between px-3 py-2 rounded bg-white/[0.02] hover:bg-white/[0.05] transition-colors" data-testid={`recon-stage-${f.stage.replace(/\s+/g, '-').toLowerCase()}`}>
+                    <span className="text-sm text-slate-300">{f.stage}</span>
+                    <span className="flex items-center gap-3">
+                      <Badge variant="outline" className="bg-slate-500/15 text-slate-300 border-slate-500/25 text-[10px]">{f.orders} orders</Badge>
+                      <span className="text-sm tabular-nums text-slate-100 w-28 text-right">{f.amount === null ? "—" : inr(f.amount)}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </Card>
+
+            {/* Difference explained */}
+            <Card className="bg-[#141821] border-white/5 p-5" data-testid="recon-diff">
+              <p className="text-sm font-medium text-slate-200 mb-1">Shopify Net Sales − Realized Net Sales = {inr(diff.shopify_minus_realized)}</p>
+              <p className="text-[11px] text-slate-500 mb-3">{diff.note}</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                {Object.entries(diff.components || {}).map(([k, v]) => (
+                  <div key={k} className="rounded bg-white/[0.02] px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{k.replace(/_/g, " ")}</p><p className="text-sm tabular-nums text-slate-200">{inr(v)}</p></div>
+                ))}
+              </div>
+            </Card>
+
+            {/* Order-level table (on funnel click) */}
+            {statusFilter && (
+              <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="recon-orders-table">
+                <div className="p-4 border-b border-white/5 flex items-center gap-2">
+                  <span className="text-sm text-slate-200">Orders · <b className="text-amber-300">{statusFilter}</b> · {orders?.count ?? 0}</span>
+                  <Button size="sm" variant="outline" onClick={() => setStatusFilter("")} className="h-7 border-white/10 text-slate-400 ml-auto">Clear</Button>
+                </div>
+                <div className="overflow-x-auto max-h-[520px]"><Table>
+                  <TableHeader className="sticky top-0 bg-[#141821]"><TableRow className="border-white/5 hover:bg-transparent">{["Shopify #", "Date", "Net Sales", "Refunds", "Fin.", "SR Channel ID", "Shipment", "Fwd", "RTO", "COD Fee", "Status", "Realized"].map((h) => <TableHead key={h} className="text-slate-400 text-xs whitespace-nowrap">{h}</TableHead>)}</TableRow></TableHeader>
+                  <TableBody>
+                    {(orders?.rows || []).map((x, i) => (
+                      <TableRow key={i} className="border-white/5 text-xs">
+                        <TableCell className="text-slate-200">{x.name || x.order_number}</TableCell>
+                        <TableCell className="text-slate-500">{x.shopify_order_date}</TableCell>
+                        <TableCell className="tabular-nums">{inr(x.net_sales)}</TableCell>
+                        <TableCell className="tabular-nums text-red-300">{x.refunds ? inr(x.refunds) : "—"}</TableCell>
+                        <TableCell className="text-slate-400">{x.financial_status || "—"}</TableCell>
+                        <TableCell className="text-slate-400">{x.shiprocket_channel_order_id || "—"}</TableCell>
+                        <TableCell className="text-slate-400">{x.shipment_status || "—"}</TableCell>
+                        <TableCell className="tabular-nums">{x.forward_freight == null ? "—" : inr(x.forward_freight)}</TableCell>
+                        <TableCell className="tabular-nums">{x.rto_freight ? inr(x.rto_freight) : "—"}</TableCell>
+                        <TableCell className="tabular-nums">{x.cod_handling_fee == null ? "—" : inr(x.cod_handling_fee)}</TableCell>
+                        <TableCell><Badge variant="outline" className="bg-slate-500/15 text-slate-300 border-slate-500/25 text-[10px]">{x.reconciliation_status}</Badge></TableCell>
+                        <TableCell>{x.is_realized ? <span className="text-emerald-400">YES</span> : <span className="text-slate-500">no</span>}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table></div>
+              </Card>
+            )}
+            <p className="text-[11px] text-slate-500 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" /> Realized Net Sales (rule: <b className="text-slate-300 mx-1">{data.rule}</b>) is the revenue basis in Financials. Costs (forward/RTO freight, COD handling fee, COGS, Meta) come from their authoritative sources. Click any funnel stage for the order list.</p>
+          </>
+        )}
+    </div>
+  );
+}

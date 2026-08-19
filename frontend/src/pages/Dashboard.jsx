@@ -15,8 +15,9 @@ import ShiprocketIntegration from "@/pages/ShiprocketIntegration";
 import MetaAds from "@/pages/MetaAds";
 import FinancialDashboard from "@/pages/FinancialDashboard";
 import Products from "@/pages/Products";
+import Reconciliation from "@/pages/Reconciliation";
 import {
-  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator, Package,
+  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator, Package, GitCompareArrows,
 } from "lucide-react";
 
 const inr = (n) =>
@@ -192,6 +193,7 @@ export default function Dashboard() {
     : active === "meta" ? "Meta Ads"
     : active === "finance" ? "Financials"
     : active === "products" ? "Products"
+    : active === "reconciliation" ? "Order Reconciliation"
     : activeEntity?.label;
 
   return (
@@ -274,6 +276,17 @@ export default function Dashboard() {
               <Package className="h-4 w-4" /> Products
             </button>
             <button
+              data-testid="nav-reconciliation"
+              onClick={() => setActive("reconciliation")}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "reconciliation"
+                  ? "bg-amber-400/10 text-amber-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              <GitCompareArrows className="h-4 w-4" /> Order Reconciliation
+            </button>
+            <button
               data-testid="nav-overview"
               onClick={() => setActive("overview")}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
@@ -346,6 +359,8 @@ export default function Dashboard() {
             <FinancialDashboard />
           ) : active === "products" ? (
             <Products />
+          ) : active === "reconciliation" ? (
+            <Reconciliation />
           ) : active === "dashboard" ? (
             <BusinessDashboard />
           ) : active === "overview" ? (
