@@ -1,0 +1,109 @@
+{
+  "project_context": {
+    "name": "ShineClub Dashboard UX/UI Polish",
+    "theme": "Dark Theme (Premium, Apple-caliber, calm, sophisticated)",
+    "primary_objective": "Refine presentation and UX globally without altering business logic, schemas, or metric meanings. Elevate into a world-class financial product."
+  },
+  "typography": {
+    "primary_font": "Manrope (Headings & UI)",
+    "number_font": "JetBrains Mono or IBM Plex Mono (for financial figures, tabular data, KPIs)",
+    "banned_fonts": [
+      "Inter",
+      "Roboto",
+      "Open Sans",
+      "Space Grotesk"
+    ],
+    "hierarchy": {
+      "h1": "text-2xl sm:text-3xl font-medium tracking-tight text-slate-100",
+      "h2": "text-xl sm:text-2xl font-medium tracking-tight text-slate-200",
+      "kpi_value": "text-3xl sm:text-4xl font-semibold tracking-tighter text-white font-mono",
+      "body": "text-sm text-slate-400 leading-relaxed",
+      "labels_overlines": "text-xs font-semibold uppercase tracking-[0.15em] text-slate-500"
+    }
+  },
+  "colors": {
+    "backgrounds": {
+      "app": "#0d0f14",
+      "sidebar_inputs": "#0f1219",
+      "cards_surfaces": "#141821",
+      "hover_state": "#1e2330"
+    },
+    "text": {
+      "primary": "text-slate-100",
+      "secondary": "text-slate-400",
+      "muted": "text-slate-500"
+    },
+    "accents": {
+      "primary": "text-amber-400 bg-amber-400",
+      "success": "text-emerald-400",
+      "error": "text-red-400",
+      "info": "text-blue-400",
+      "ai_analyst": "text-violet-400"
+    },
+    "guidelines": "Use restraint. No heavy gradients. Accent colors should be used for indicators, active states, and sparse CTAs, not massive background blocks."
+  },
+  "surfaces_and_elevation": {
+    "cards": "bg-[#141821] border border-white/5 rounded-xl shadow-sm",
+    "modals_dropdowns": "bg-[#141821] border border-white/10 rounded-xl shadow-2xl backdrop-blur-xl",
+    "inputs": "bg-[#0f1219] border border-slate-800 rounded-lg focus:ring-1 focus:ring-amber-500/50 focus:border-amber-500/50",
+    "forbidden": "Do NOT use pure transparent backgrounds for dropdowns, sticky headers, or modals. Use solid colors or heavy backdrop-blur with a semi-opaque background."
+  },
+  "components": {
+    "kpi_cards": {
+      "layout": "Flex column, generous padding (p-5 or p-6). Label on top (muted, uppercase tracking-wide), massive value in mono font below. Subtle sparkline or delta pill aligned right.",
+      "delta_badges": "Subtle text. Positive: text-emerald-400 bg-emerald-500/10. Negative: text-red-400 bg-red-500/10."
+    },
+    "tables": {
+      "header": "text-xs font-semibold text-slate-500 uppercase tracking-wider border-b border-white/5 pb-3",
+      "rows": "text-sm text-slate-300 border-b border-white/5 hover:bg-white/[0.02] transition-colors py-3",
+      "numbers": "Always right-aligned, use font-mono for easy vertical scanning."
+    },
+    "badges": {
+      "style": "Restrained ghost style. text-xs font-medium px-2 py-1 rounded-md border",
+      "variants": {
+        "success_shipped": "text-emerald-400 border-emerald-500/20 bg-emerald-500/10",
+        "warning_pending": "text-amber-400 border-amber-500/20 bg-amber-500/10",
+        "error_rto": "text-red-400 border-red-500/20 bg-red-500/10",
+        "info_reconciled": "text-blue-400 border-blue-500/20 bg-blue-500/10",
+        "ai": "text-violet-400 border-violet-500/20 bg-violet-500/10"
+      }
+    },
+    "pl_panel": {
+      "description": "Financial/Profitability hierarchical layout.",
+      "structure": "Use visual indentation and fading text to represent sub-items (e.g., COGS). Revenue at top. Emphasize Contribution Profit and Net Profit with slightly larger text or subtle highlight lines (e.g., border-l-2 border-amber-400 pl-3)."
+    },
+    "charts": {
+      "library": "Recharts",
+      "styling": "Hide standard cartesian grid, or make it extremely subtle (stroke='#ffffff' opacity=0.03). Remove axis lines. Custom tooltip component matching card surface (bg-[#141821] border border-white/10). Use monochromatic or restrained amber/emerald lines with subtle area fills."
+    },
+    "buttons": {
+      "primary": "bg-amber-400 text-amber-950 font-semibold hover:bg-amber-300 transition-colors shadow-[0_0_15px_rgba(251,191,36,0.1)]",
+      "secondary": "bg-[#1e2330] text-slate-200 border border-white/5 hover:bg-white/5 transition-colors"
+    }
+  },
+  "spacing_and_layout": {
+    "scale": "Tailwind standard, but lean generous: use p-6 for standard cards, gap-6 for grid layouts.",
+    "alignment": "Optical alignment over perfect geometry. Left-align dense data, right-align monetary figures in tables."
+  },
+  "motion_and_accessibility": {
+    "microinteractions": "Use fast, subtle transitions for hover states: transition-colors duration-200. Avoid massive transform scales.",
+    "loading": "Skeleton loaders should perfectly match the exact geometry of the layout they replace, using a subtle pulsing shimmer: animate-pulse bg-white/5.",
+    "focus": "All interactive elements MUST have clear focus visible states (e.g., focus-visible:ring-1 focus-visible:ring-amber-500).",
+    "accessibility": "Ensure contrast ratios pass APCA/WCAG. Interactive elements must use descriptive aria-labels if icon-only."
+  },
+  "testing": {
+    "requirements": "All interactive and key informational elements MUST include a data-testid attribute in kebab-case representing their role. Example: data-testid='profitability-net-margin-kpi'."
+  },
+  "universal_guidelines_for_main_agent": [
+    "NEVER alter business logic, variable names, DB schemas, or API connections.",
+    "Apply styling to .js files (not .tsx) as the project uses standard JS React.",
+    "DO NOT use generic centered layouts or simplistic uniform styling. Create subtle depth with z-index and borders.",
+    "Use glass-morphism effects (backdrop-blur-md bg-opacity-80) for sticky headers, dropdowns, and modals.",
+    "Do NOT use pure transparent backgrounds for any container holding text.",
+    "Always use modern button styles (subtle curves rounded-md or rounded-lg, crisp edges).",
+    "Avoid AI emojis like robotic face or bulbs in UI text. Use lucide-react icons exclusively.",
+    "Ensure the amber-400 accent color remains the primary distinct interactive color across the app.",
+    "Implement Sonner for any toast notifications with a styled dark theme variant.",
+    "Maintain the existing routing and component mounting structure perfectly."
+  ]
+}

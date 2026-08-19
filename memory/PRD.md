@@ -339,3 +339,12 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Verified live: break-even CPA answer ₹505.14 (this month) matched fact pack; AI correctly flagged COGS incomplete (1 order) + gateway ₹0.
 - Tested: testing_agent iteration_27.json — backend 11/11 (100%), frontend 100%, zero functional issues. Non-blocking notes: pre-existing Recharts console warning; a duplicate 'Products' entry in the secondary entity nav (pre-existing, cosmetic).
 
+
+## Phase 24 — Global UX/UI polish (Apple-caliber, presentation-only) (2026-06)
+- STRICTLY presentation — NO backend/logic/schema/calculation/API/sync/COGS/profitability changes. Data safety guaranteed by construction: only 6 frontend presentation files changed (public/index.html, src/index.css, tailwind.config.js, components/ui/card.jsx, components/ui/sonner.jsx, pages/Dashboard.jsx layout). All KPI values verified identical post-change (COGS ₹1,95,801, Shipped Sales ₹7,42,424, 789 shipped, RTO 21.17%, Meta ₹1,64,833).
+- TYPOGRAPHY (biggest uplift): Manrope for UI + JetBrains Mono for all financial figures/tabular data (font-mono & .tabular-nums globally remapped). Tighter heading letter-spacing; optimized rendering.
+- GLOBAL CSS tokens: amber focus-visible ring everywhere (accessibility), amber text selection, refined thin unobtrusive scrollbars, prefers-reduced-motion support, `.skeleton` shimmer utility, `.animate-rise` subtle page entrance. Dark --ring set to amber (38 92% 50%).
+- SURFACES: softer card shadow (shadow-sm) + transition; premium dark Sonner toasts (bg-#141821, border-white/10, amber action, backdrop-blur).
+- MOBILE RESPONSIVENESS: sidebar is now a slide-in drawer on <md (hamburger toggle 'mobile-nav-toggle', backdrop 'mobile-nav-backdrop', auto-closes on nav select); sticky glass header; responsive header/main padding (p-4 md:p-8). Desktop layout unchanged (md:static md:translate-x-0). KPI grids already stack (grid-cols responsive).
+- Verified via screenshots: Business Dashboard, Financial Engine, Products, AI Analyst, Meta Ads on desktop (1920) + mobile (390) — consistent premium look, compiles clean, no console errors, values unchanged.
+

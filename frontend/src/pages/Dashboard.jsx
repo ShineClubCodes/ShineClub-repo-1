@@ -18,7 +18,7 @@ import Products from "@/pages/Products";
 import Reconciliation from "@/pages/Reconciliation";
 import AIAnalyst from "@/pages/AIAnalyst";
 import {
-  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator, Package, GitCompareArrows, Sparkles,
+  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator, Package, GitCompareArrows, Sparkles, Menu, X,
 } from "lucide-react";
 
 const inr = (n) =>
@@ -180,6 +180,7 @@ function EntityTable({ entity }) {
 export default function Dashboard() {
   const { user, logout } = useAuth();
   const [active, setActive] = useState("dashboard");
+  const [mobileNav, setMobileNav] = useState(false);
 
   const activeEntity = useMemo(
     () => ALL_ENTITIES.find((e) => e.key === active),
@@ -200,8 +201,12 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-[#0d0f14] text-slate-100 flex">
+      {/* mobile backdrop */}
+      {mobileNav && (
+        <div className="md:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-sm" onClick={() => setMobileNav(false)} data-testid="mobile-nav-backdrop" />
+      )}
       {/* sidebar */}
-      <aside className="w-64 shrink-0 border-r border-white/5 bg-[#0f1219] flex flex-col">
+      <aside className={`w-64 shrink-0 border-r border-white/5 bg-[#0f1219] flex flex-col fixed md:static inset-y-0 left-0 z-50 transform transition-transform duration-300 ease-out md:translate-x-0 ${mobileNav ? "translate-x-0" : "-translate-x-full"}`}>
         <div className="h-16 flex items-center gap-3 px-5 border-b border-white/5">
           <div className="h-8 w-8 rounded-lg bg-amber-400 text-black grid place-items-center">
             <Gem className="h-4 w-4" />
@@ -209,7 +214,7 @@ export default function Dashboard() {
           <span className="font-semibold tracking-tight">ShineClub Metrics</span>
         </div>
 
-        <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-6">
+        <nav onClick={() => setMobileNav(false)} className="flex-1 overflow-y-auto py-4 px-3 space-y-6">
           <div className="space-y-0.5">
             <button
               data-testid="nav-dashboard"
@@ -340,13 +345,18 @@ export default function Dashboard() {
 
       {/* main */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 border-b border-white/5 flex items-center justify-between px-8">
-          <div>
-            <p className="text-xs text-slate-500">ShineClub Metrics</p>
-            <p className="text-sm font-medium">{title}</p>
+        <header className="h-16 border-b border-white/5 flex items-center justify-between px-4 md:px-8 sticky top-0 z-30 bg-[#0d0f14]/80 backdrop-blur-xl">
+          <div className="flex items-center gap-3 min-w-0">
+            <button onClick={() => setMobileNav(true)} className="md:hidden text-slate-400 hover:text-white p-1 -ml-1" aria-label="Open navigation" data-testid="mobile-nav-toggle">
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <p className="text-xs text-slate-500 truncate">ShineClub Metrics</p>
+              <p className="text-sm font-medium truncate">{title}</p>
+            </div>
           </div>
-          <div className="flex items-center gap-4">
-            <span className="text-sm text-slate-400" data-testid="current-user">
+          <div className="flex items-center gap-2 md:gap-4">
+            <span className="text-sm text-slate-400 hidden sm:inline truncate max-w-[200px]" data-testid="current-user">
               {user?.email}
             </span>
             <Button
@@ -356,12 +366,12 @@ export default function Dashboard() {
               onClick={logout}
               className="text-slate-400 hover:text-white"
             >
-              <LogOut className="h-4 w-4 mr-1.5" /> Logout
+              <LogOut className="h-4 w-4 sm:mr-1.5" /> <span className="hidden sm:inline">Logout</span>
             </Button>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-8">
+        <main className="flex-1 overflow-y-auto p-4 md:p-8 animate-rise">
           {active === "expenses" ? (
             <ExpenseTracker />
           ) : active === "shiprocket" ? (
