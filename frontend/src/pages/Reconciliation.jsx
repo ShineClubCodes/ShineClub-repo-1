@@ -36,6 +36,9 @@ export default function Reconciliation() {
   const [statusFilter, setStatusFilter] = useState("");
   const [start, end] = period(preset);
   const { data: settings } = useQuery({ queryKey: ["recon-settings"], queryFn: async () => (await api.get("/recon/settings")).data });
+  const { data: pop } = useQuery({ queryKey: ["recon-pop", start, end], queryFn: async () => (await api.get("/recon/population/summary", { params: { start, end } })).data });
+  const [shipBucket, setShipBucket] = useState("");
+  const { data: shipRows } = useQuery({ queryKey: ["recon-pop-ships", start, end, shipBucket], queryFn: async () => { const p = { start, end }; if (shipBucket === "delivered" || shipBucket === "rto") p.view = shipBucket; else p.bucket = shipBucket; return (await api.get("/recon/population/shipments", { params: p })).data; }, enabled: !!shipBucket });
   const { data, isLoading } = useQuery({ queryKey: ["recon-summary", start, end], queryFn: async () => (await api.get("/recon/summary", { params: { start, end } })).data });
   const { data: orders } = useQuery({ queryKey: ["recon-orders", start, end, statusFilter], queryFn: async () => (await api.get("/recon/orders", { params: { start, end, status: statusFilter || undefined } })).data, enabled: !!statusFilter });
   const setRule = useMutation({ mutationFn: async (rule) => (await api.post("/recon/settings", { realized_rule: rule })).data, onSuccess: () => { toast.success("Realized-sale rule updated"); qc.invalidateQueries({ queryKey: ["recon-settings"] }); qc.invalidateQueries({ queryKey: ["recon-summary"] }); qc.invalidateQueries({ queryKey: ["recon-orders"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
@@ -55,6 +58,60 @@ export default function Reconciliation() {
         {PRESETS.map(([id, l]) => <Button key={id} size="sm" variant={preset === id ? "default" : "outline"} onClick={() => setPreset(id)} className={preset === id ? "bg-slate-200 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`recon-period-${id}`}>{l}</Button>)}
       </div>
 
+      {/* AUTHORITATIVE Shiprocket shipment population (the fix) */}
+      {pop?.population && (
+        <Card className="bg-[#141821] border-white/5 p-5" data-testid="recon-population">
+          <p className="text-sm font-medium text-slate-200 mb-1">Shiprocket Shipment Population (authoritative)</p>
+          <p className="text-[11px] text-slate-500 mb-3">Every Shiprocket shipment is counted — matched or not. Matching only enriches value; no shipment is dropped. RTO orders were shipped, so they stay in Shipped. Shipment-date basis.</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3" data-testid="recon-pop-grid">
+            <Metric l="Total Shipments" v={pop.population.total_shipments} accent testid="pop-total" />
+            <button onClick={() => setShipBucket("shipped")} className="text-left" data-testid="pop-shipped-btn"><Metric l="Shipped Orders" v={pop.population.shipped_orders} sub="click for list" testid="pop-shipped" /></button>
+            <button onClick={() => setShipBucket("delivered")} className="text-left"><Metric l="Delivered" v={pop.population.delivered_orders} testid="pop-delivered" /></button>
+            <button onClick={() => setShipBucket("rto")} className="text-left"><Metric l="RTO" v={pop.population.rto_orders} testid="pop-rto" /></button>
+            <button onClick={() => setShipBucket("cancelled_before_dispatch")} className="text-left"><Metric l="Cancelled Before Dispatch" v={pop.population.cancelled_before_dispatch} testid="pop-cancelled" /></button>
+            <button onClick={() => setShipBucket("pending_unshipped")} className="text-left"><Metric l="Unshipped / Pending" v={pop.population.unshipped_pending} testid="pop-pending" /></button>
+            <Metric l="Unmatched Shipments" v={pop.population.unmatched_shipments} sub="kept in population" testid="pop-unmatched" />
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+            <Metric l="Shipped Sales" v={inr(pop.sales.shipped_sales)} accent sub="primary metric" testid="pop-shipped-sales" />
+            <Metric l="Delivered Sales" v={inr(pop.sales.delivered_sales)} testid="pop-delivered-sales" />
+            <Metric l="RTO Sales" v={inr(pop.sales.rto_sales)} testid="pop-rto-sales" />
+            <Metric l="Cancelled Sales" v={inr(pop.sales.cancelled_sales)} testid="pop-cancelled-sales" />
+          </div>
+          <div className="mt-3 rounded bg-amber-400/[0.06] border border-amber-400/15 px-3 py-2" data-testid="pop-data-quality">
+            <p className="text-xs text-amber-200">Data Quality — {pop.data_quality.shipped_with_financial_value} of {pop.data_quality.shipped_orders} shipped orders have commercial value (₹{Number(pop.data_quality.shipped_sales_value_available).toLocaleString("en-IN")}); <b>{pop.data_quality.shipped_financial_value_unavailable}</b> are <b>"Shipped — Financial Value Unavailable"</b> (unmatched Shiprocket shipments) — counted, never excluded.</p>
+          </div>
+          <p className="text-[11px] text-slate-500 mt-2">{pop.reconciliation_identity?.formula} · {pop.reconciliation_identity?.reconciles ? "✓ reconciles" : "⚠ does not reconcile"}</p>
+
+          {shipBucket && (
+            <div className="mt-4 rounded-lg border border-white/5 overflow-hidden" data-testid="recon-ship-table">
+              <div className="p-3 border-b border-white/5 flex items-center gap-2 text-sm text-slate-200">Shipments · <b className="text-amber-300">{shipBucket}</b> · {shipRows?.count ?? 0}
+                <Button size="sm" variant="outline" onClick={() => setShipBucket("")} className="h-7 border-white/10 text-slate-400 ml-auto">Clear</Button></div>
+              <div className="overflow-x-auto max-h-[440px]"><Table>
+                <TableHeader className="sticky top-0 bg-[#141821]"><TableRow className="border-white/5 hover:bg-transparent">{["Shipment ID", "SR Order ID", "Channel Order ID", "AWB", "Status", "Order Date", "Shipment Date", "Sales Value", "Shopify Match", "Fin. Value", "Reconciliation"].map((h) => <TableHead key={h} className="text-slate-400 text-xs whitespace-nowrap">{h}</TableHead>)}</TableRow></TableHeader>
+                <TableBody>
+                  {(shipRows?.rows || []).map((x, i) => (
+                    <TableRow key={i} className="border-white/5 text-xs">
+                      <TableCell className="text-slate-200">{x.shipment_id}</TableCell>
+                      <TableCell className="text-slate-400">{x.sr_order_id}</TableCell>
+                      <TableCell className="text-slate-400">{x.channel_order_id || "—"}</TableCell>
+                      <TableCell className="text-slate-400">{x.awb || "—"}</TableCell>
+                      <TableCell className="text-slate-300">{x.shipment_status}</TableCell>
+                      <TableCell className="text-slate-500">{x.order_date || "—"}</TableCell>
+                      <TableCell className="text-slate-500">{(x.shipment_date || "").slice(0, 10)}</TableCell>
+                      <TableCell className="tabular-nums">{x.sales_value == null ? <span className="text-amber-400 italic">unavailable</span> : inr(x.sales_value)}</TableCell>
+                      <TableCell>{x.shopify_match ? <span className="text-emerald-400">yes</span> : <span className="text-slate-500">no</span>}</TableCell>
+                      <TableCell>{x.financial_value_available ? "yes" : <span className="text-amber-400">no</span>}</TableCell>
+                      <TableCell><Badge variant="outline" className="bg-slate-500/15 text-slate-300 border-slate-500/25 text-[10px]">{x.reconciliation_status}</Badge></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table></div>
+            </div>
+          )}
+        </Card>
+      )}
+
       {/* Realized-sale rule — prominent + configurable */}
       <Card className="bg-[#141821] border-amber-400/20 p-4" data-testid="recon-rule-card">
         <div className="flex flex-wrap items-center gap-3">
@@ -73,8 +130,8 @@ export default function Reconciliation() {
           <>
             {/* Three revenue metrics */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" data-testid="recon-metrics">
-              <Metric l="Shopify Net Sales" v={inr(m.shopify_net_sales)} sub="Aggregate — all orders" testid="recon-shopify-net" />
-              <Metric l="Shipped Sales" v={inr(m.shipped_sales)} sub="Orders confirmed shipped by Shiprocket" testid="recon-shipped" />
+              <Metric l="Shopify Net Sales" v={inr(m.shopify_net_sales)} sub="Aggregate — all Shopify orders" testid="recon-shopify-net" />
+              <Metric l="Shipped Sales (Shopify-matched)" v={inr(m.shipped_sales)} sub="matched orders shipped by SR" testid="recon-shipped" />
               <Metric l="Realized Net Sales" v={inr(m.realized_net_sales)} accent sub={`Rule: ${data.rule} · drives profit`} testid="recon-realized" />
             </div>
 

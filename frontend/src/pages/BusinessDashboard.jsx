@@ -149,6 +149,7 @@ export default function BusinessDashboard() {
   const { data: rtoTable } = useQuery({ queryKey: ["rto-table", start, end, rtoCourier, rtoStatusF, rtoProduct], queryFn: async () => (await api.get("/dashboard/rto-table", { params: { start, end, courier: rtoCourier || undefined, rto_status: rtoStatusF, product: rtoProduct || undefined } })).data });
   const { data: billing } = useQuery({ queryKey: ["sr-billing"], queryFn: async () => (await api.get("/shiprocket/billing-status")).data });
   const { data: recon } = useQuery({ queryKey: ["sr-recon"], queryFn: async () => (await api.get("/dashboard/reconciliation")).data });
+  const { data: pop } = useQuery({ queryKey: ["biz-pop", start, end], queryFn: async () => (await api.get("/recon/population/summary", { params: { start, end } })).data });
 
   const k = data?.kpis || {}; const rto = data?.rto || {}; const series = data?.series || []; const sc = data?.shipment_cost || {};
   const has = data?.has_orders;
@@ -182,6 +183,30 @@ export default function BusinessDashboard() {
             <Stat l="Avg Order Value" v={money(k.aov)} testid="kpi-aov" />
             <Stat l="Avg Quantity" v={has ? (k.avg_quantity ?? NA) : NA} testid="kpi-avg_quantity" />
           </div>
+
+          {/* AUTHORITATIVE Shiprocket shipment population — full dataset, not just matched orders */}
+          {pop?.population && (
+            <>
+              <H>Shiprocket Order Population — full shipment dataset (authoritative)</H>
+              <p className="text-xs text-slate-500 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" /> Based on ALL <b className="text-slate-300 mx-1">{cnt(pop.population.total_shipments)}</b> Shiprocket shipments (matched + unmatched). Unmatched shipments are counted, never dropped. RTO orders were shipped, so they remain in Shipped. Shipment-date basis.</p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3" data-testid="biz-pop-grid">
+                <Stat l="Total Shipments" v={cnt(pop.population.total_shipments)} accent testid="pop-total" />
+                <Stat l="Shipped Orders" v={cnt(pop.population.shipped_orders)} accent testid="pop-shipped" />
+                <Stat l="Delivered Orders" v={cnt(pop.population.delivered_orders)} testid="pop-delivered" />
+                <Stat l="RTO Orders" v={cnt(pop.population.rto_orders)} testid="pop-rto" />
+                <Stat l="Cancelled Before Dispatch" v={cnt(pop.population.cancelled_before_dispatch)} testid="pop-cancelled" />
+                <Stat l="Unshipped / Pending" v={cnt(pop.population.unshipped_pending)} testid="pop-pending" />
+                <Stat l="Unmatched Shipments" v={cnt(pop.population.unmatched_shipments)} testid="pop-unmatched" />
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <Stat l="Shipped Sales" v={money(pop.sales.shipped_sales)} accent testid="pop-shipped-sales" />
+                <Stat l="Delivered Sales" v={money(pop.sales.delivered_sales)} testid="pop-delivered-sales" />
+                <Stat l="RTO Sales" v={money(pop.sales.rto_sales)} testid="pop-rto-sales" />
+                <Stat l="Cancelled Sales" v={money(pop.sales.cancelled_sales)} testid="pop-cancelled-sales" />
+              </div>
+              <p className="text-xs text-amber-300/90 flex items-start gap-1.5" data-testid="pop-dq"><TriangleAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" /> Data Quality: {cnt(pop.data_quality.shipped_with_financial_value)} of {cnt(pop.data_quality.shipped_orders)} shipped orders have commercial value ({money(pop.data_quality.shipped_sales_value_available)}); <b className="mx-1">{cnt(pop.data_quality.shipped_financial_value_unavailable)}</b> flagged "Shipped — Financial Value Unavailable" (unmatched), counted but value pending. See Order Reconciliation for details.</p>
+            </>
+          )}
 
           {/* CHARTS */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

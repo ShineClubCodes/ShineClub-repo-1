@@ -1,0 +1,41 @@
+{
+  "summary": "Iteration 18 — CRITICAL POPULATION FIX (Shiprocket authoritative shipment population) verified end-to-end. pytest 62/62 pass. LIVE numbers (2024-01-01..2026-12-31): total_shipments=957 (was 373 — FIXED), shipped=781, delivered=524, rto=166, cancelled_before_dispatch=145, unshipped_pending=31, unmatched_shipments=584. reconciliation_identity.reconciles=true (957 = 781 shipped + 145 cancelled + 22 pending + 9 other). shipped_sales=₹3,07,091.06 (NOT the ₹7.6L Shopify aggregate, NOT the old 373-matched subset); data_quality: 310 shipped_with_financial_value + 471 shipped_financial_value_unavailable = 781 shipped_orders; shipped_sales_value_available == shipped_sales; note explicitly says 'flagged, not excluded'. /recon/population/shipments?bucket=shipped returns 781 rows with ALL required columns (shipment_id, sr_order_id, channel_order_id, awb, shipment_status, order_date, shipment_date, sales_value nullable, financial_value_available, shopify_match, reconciliation_status ∈ {fully_matched, shiprocket_only, financial_value_unavailable}) and 471 unmatched-shipped rows carry sales_value=null + reconciliation_status='financial_value_unavailable' — PROVING unmatched shipped shipments are INCLUDED. Configurable status-map GET returns 5 buckets and default; POST removing 'In Transit' from shipped drops shipped_orders 781→719, reset restores 781 (cache invalidated correctly). REGRESSION: /finance/report shipping.forward=₹1,15,810 / rto=₹16,288 / total=₹1,32,098 (within LIVE drift of stated ₹1,15,363/₹16,061/₹1,31,424); shipping_reconciliation.reconciled=true, diff=0; profitability.cod_handling_fee=₹29,040 (once, ~₹28,905); net_sales_method='order_level_realized'; /recon/summary intact (shopify=₹7,59,857, shipped=₹3,11,461, realized=₹1,70,632, funnel=8 stages). FRONTEND: BusinessDashboard biz-pop-grid shows all 12 pop-* tiles + pop-dq; Reconciliation page shows recon-population card with recon-pop-grid, pop-shipped-sales ₹3,07,091, pop-data-quality; clicking pop-shipped-btn renders recon-ship-table with 781 rows and all specified columns (Shipment ID | SR Order ID | Channel Order ID | AWB | Status | Order Date | Shipment Date | Sales Value with 'unavailable' badges | Shopify Match | Fin. Value | Reconciliation). No console errors (401s are pre-login /auth/me).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/recon/population/shipments?bucket=rto|delivered", "issue": "bucket param filters by the exclusive bucket field ('shipped'|'cancelled_before_dispatch'|'pending_unshipped'|'other_unshipped'). Since RTO/Delivered are subsets of 'shipped', bucket=rto and bucket=delivered return 0 rows. Callers must use recon_status or the is_rto/is_delivered row flags to drill into RTO/Delivered. Consider adding a 'view' param (e.g. view=rto) that filters by is_rto for symmetry with the summary metric names."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Sidebar", "issues": ["Pre-existing (from iter 17): 'Reconciliation' link duplicated — top-level nav and lower 'RECONCILIATION' section both link to the same page."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_shipment_population.py",
+    "/app/backend/tests/test_reconciliation.py",
+    "/app/backend/tests/test_shipping_reconciliation.py",
+    "/app/backend/tests/test_cod_fee.py",
+    "/app/backend/tests/test_finance.py"
+  ],
+  "action_items": [
+    "(Optional API polish) In /api/recon/population/shipments, add filtering by is_rto/is_delivered (or a 'view' alias) so that bucket=rto and bucket=delivered return the corresponding subsets instead of 0."
+  ],
+  "critical_code_review_comments": [
+    "shipment_population.py is well-structured: classify_shipment + build_population are pure and unit-tested (8 tests + 54 regression tests all pass). Good separation of IO (compute_population) from aggregation logic.",
+    "DEFAULT_STATUS_MAP is configurable via /status-map POST with cache invalidation ($regex ^pop\\|) — verified working.",
+    "Value fallback shipment.order_value → linked order.order_value → unavailable-flag; matches spec exactly. RTO stays in Shipped (correct per PRD).",
+    "reconciliation_identity check inside build_population guards against future bucket regressions.",
+    "Cache: 15-min TTL keyed by period — pragmatic; refresh=true bypass works.",
+    "Minor: /api/dashboard KPIs (forward_shipping=₹43,420) still don't equal /api/finance/report shipping (₹1,15,810) even at period=all — pre-existing asymmetry noted in iter17 (dashboard likely uses a rolling window default). Not a regression from this phase."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (62/62 pytest + all live API assertions pass)", "frontend": "100% (all pop-*/recon-* selectors resolved, table rows=781)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (cookie auth via /api/auth/login)",
+  "seed_data_creation": "None — used live Shiprocket/Shopify data.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Population fix fully verified. LIVE snapshot: 957 total shipments, 781 shipped (310 with value / 471 unavailable), 524 delivered, 166 RTO, 145 cancelled, 31 pending, 584 unmatched. Shipped Sales ₹3,07,091. Reconciliation identity holds. Shipping/COD regression: fwd ₹1,15,810 / rto ₹16,288 / total ₹1,32,098 / cod_fee ₹29,040 / sr_recon.reconciled=true. Order-level recon (iter17) untouched: shopify ₹7.6L / shipped ₹3.11L / realized ₹1.71L. Known caveat: /recon/population/shipments?bucket=rto|delivered returns 0 because bucket is exclusive (rto/delivered are subsets of 'shipped'); filter by is_rto/is_delivered on rows or on the frontend list. Pre-existing dashboard vs finance shipping-total asymmetry remains."
+}
