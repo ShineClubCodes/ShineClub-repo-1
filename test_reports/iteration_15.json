@@ -1,0 +1,23 @@
+{
+  "summary": "Iteration 15 — Verified the Shiprocket shipping-cost single source of truth bug fix. Ran the required deterministic pytest suite (test_shipping_reconciliation.py) — 11/11 PASS. Built and ran an integration pytest (test_shipping_bug_iter15.py) hitting live /api/finance/report and /api/dashboard with cookie auth over 2024-01-01..2026-12-31 — 14/14 PASS. Backend and frontend both show identical figures: Forward ₹1,15,362.67, RTO ₹16,061.19, Total ₹1,31,423.86, COD (separate) ₹28,904.93; 955 shipments (373 matched / 582 unmatched), 165 RTO shipments, 162 shipments missing charges (flagged PARTIAL). shipping_reconciliation.reconciled=true, difference_unreconciled=0.0, date_basis='Shipment Date' in BOTH endpoints; both dashboards use compute_shipping from /app/backend/shipping.py. Old divergent numbers (₹46,381/₹2,674 & ₹1,60,329/₹37,749) are gone. Profitability waterfall order correct; Contribution ₹3,30,741 (dropped as expected because real shipping is ₹1,31,424, not ~₹49k); Net Profit ₹3,27,276. Shopify Net Sales still live (net_sales_method=live_shopify_api, ₹7,59,857), Meta and COGS unchanged. RTO KPI = return-leg only ₹16,061; round_trip_cost=₹39,846.72 kept separate. COD not in total (with_cod ₹1,60,328.79 shown separately). Date basis changes on order-count metrics do NOT change shipping numbers. Empty range → available=false with shipping_data_incomplete warning. Recharges never leak (aggregate reads only shipments collection; other_expenses excludes shiprocket_recharge). Frontend testids all present and matching: fin-forward, fin-rtoship, fin-shipping-recon with recon-total/forward/rto/diff(₹0)/ships/cod/missing, fin-waterfall; Business Dashboard sc-total/sc-forward/sc-rto/sc-cod, kpi-total_shipping, kpi-rto_charge, rto-cost-total, sr-total/sr-forward/sr-rto/sr-diff. Numbers on both dashboards identical.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_shipping_reconciliation.py",
+    "/app/backend/tests/test_shipping_bug_iter15.py"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Clean single-source-of-truth implementation in /app/backend/shipping.py — pure aggregate_shipping is unit-testable and isolated from IO.",
+    "aggregate_shipping is defensive against non-shipment noise (test_5_recharges_excluded), which is nice, but production callers only ever pass shipment docs anyway.",
+    "rto_round_trip_cost is correctly kept as an analytics-only field and not surfaced in the P&L — good separation from the return-leg RTO used for Contribution."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (25/25: 11 unit + 14 integration)", "frontend": "100% (all testids present, values match backend)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (cookie auth)",
+  "seed_data_creation": "None — used live Shopify + Shiprocket data.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Shipping single-source-of-truth verified. Live totals for 2024-01-01..2026-12-31: forward=115362.67, rto=16061.19, total=131423.86, cod=28904.93, 955 shipments (162 missing). Both /api/finance/report and /api/dashboard expose shipping_reconciliation with identical shape/values. Numbers drift daily as new shipments arrive; assert relationships not exact rupees.",
+  "rca of the issue": "Root cause (fixed by main agent): Business Dashboard used the shipments collection (955, shipment_date) but bundled COD into the total and used round-trip RTO; Financial Dashboard used order-level forward_freight/rto_freight present ONLY on matched orders (missed 582 unmatched shipments and their ~₹68,982 forward + ~₹13,387 return freight) and used order_date basis. Fix consolidated both consumers behind compute_shipping in /app/backend/shipping.py (shipments-based, all shipments, Forward+RTO only, COD separate, Shipment Date basis) and added shipping_reconciliation blocks + 11 pytest cases. Verified via 25 automated tests + UI inspection."
+}

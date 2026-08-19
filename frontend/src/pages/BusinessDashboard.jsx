@@ -176,8 +176,8 @@ export default function BusinessDashboard() {
             <Stat l="Net Revenue" v={money(k.net_revenue)} accent testid="kpi-net_revenue" />
             <Stat l="Money Received" v={money(k.money_received)} accent testid="kpi-money_received" />
             <Stat l="To Be Received" v={money(k.money_to_be_received)} accent testid="kpi-money_to_be_received" />
-            <Stat l="Total Shipment Cost" v={money(k.total_shipment_cost)} na={!data?.shipping_available} testid="kpi-total_shipping" />
-            <Stat l="Total RTO Cost" v={money(k.rto_cost_total)} na={!data?.shipping_available} testid="kpi-rto_charge" />
+            <Stat l="Total Shipping Cost" v={money(k.total_shipping)} na={!data?.shipping_available} testid="kpi-total_shipping" />
+            <Stat l="RTO Shipping" v={money(k.rto_charge)} na={!data?.shipping_available} testid="kpi-rto_charge" />
             <Stat l="RTO Rate" v={has ? `${(rto.rate || 0).toFixed(1)}%` : NA} accent testid="kpi-rto_rate" />
             <Stat l="Avg Order Value" v={money(k.aov)} testid="kpi-aov" />
             <Stat l="Avg Quantity" v={has ? (k.avg_quantity ?? NA) : NA} testid="kpi-avg_quantity" />
@@ -221,14 +221,14 @@ export default function BusinessDashboard() {
           </div>
           <p className="text-xs text-slate-500 flex items-center gap-1.5"><Info className="h-3.5 w-3.5" /> Settlement: {data?.settlement_note}</p>
 
-          {/* TOTAL SHIPMENT COST */}
-          <H>Total Shipment Cost — actual Shiprocket logistics spend</H>
-          <p className="text-xs text-slate-500 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" /> From the full <b className="text-slate-300 mx-1">{cnt(sc.total_shipments)}</b>-shipment dataset (Shiprocket /shipments API) — {cnt(sc.matched_shipments)} matched to orders, {cnt(sc.unmatched_shipments)} unmatched (still counted). Actual charges only; no estimates.</p>
+          {/* TOTAL SHIPPING COST */}
+          <H>Total Shipping Cost — one authoritative Shiprocket figure</H>
+          <p className="text-xs text-slate-500 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" /> From the full <b className="text-slate-300 mx-1">{cnt(sc.total_shipments)}</b>-shipment dataset (Shiprocket /shipments API) — {cnt(sc.matched_shipments)} matched to orders, {cnt(sc.unmatched_shipments)} unmatched (still counted). <b className="text-slate-300 mx-1">Total = Forward + RTO</b>; COD is a collection fee shown separately (NOT in the total or profit). Same figures power the Financial Dashboard &amp; Contribution/Net Profit. Shipment Date basis.</p>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" data-testid="shipment-cost-grid">
-            <Stat l="Total Shipment Cost" v={money(sc.total_actual_shipment_cost)} accent big testid="sc-total" />
-            <Stat l="Total Forward Freight" v={money(sc.total_forward_freight)} testid="sc-forward" />
-            <Stat l="Total RTO Freight" v={money(sc.total_rto_freight)} testid="sc-rto" />
-            <Stat l="Total COD Charges" v={money(sc.total_cod_charges)} testid="sc-cod" />
+            <Stat l="Total Shipping Cost (Fwd + RTO)" v={money(sc.total_actual_shipment_cost)} accent big testid="sc-total" />
+            <Stat l="Forward Shipping" v={money(sc.total_forward_freight)} testid="sc-forward" />
+            <Stat l="RTO Shipping (return leg)" v={money(sc.total_rto_freight)} testid="sc-rto" />
+            <Stat l="COD Charges (separate)" v={money(sc.total_cod_charges)} testid="sc-cod" />
             <Stat l="Total Shipments" v={cnt(sc.total_shipments)} testid="sc-count" />
             <Stat l="Forward Shipments" v={cnt(sc.forward_shipments)} testid="sc-fwd-count" />
             <Stat l="RTO Shipments" v={cnt(sc.rto_shipments)} testid="sc-rto-count" />
@@ -244,26 +244,48 @@ export default function BusinessDashboard() {
           </div>
           <p className="text-xs text-slate-500">Margin uses only charges attributable to matched orders (apples-to-apples with order revenue). NDR, VAS, freight-GST, fuel surcharge & adjustments are not itemised by the Shiprocket API.</p>
 
-          {/* RTO COST — dedicated */}
-          <H>RTO Cost — how much your RTOs actually cost</H>
+          {/* RTO SHIPPING — dedicated */}
+          <H>RTO Shipping — the return-leg freight that hits your P&amp;L</H>
           <div className="rounded-xl border border-red-500/25 bg-gradient-to-br from-red-500/[0.10] to-transparent p-5" data-testid="rto-cost-hero">
-            <p className="text-[11px] uppercase tracking-wide text-red-300/80">Total RTO Cost ({cnt(rto.total)} RTO shipments)</p>
+            <p className="text-[11px] uppercase tracking-wide text-red-300/80">RTO Shipping — return freight ({cnt(rto.total)} RTO shipments)</p>
             <p className="mt-1 text-4xl font-bold tabular-nums text-red-300" data-testid="rto-cost-total">{money(rto.total_rto_cost)}</p>
-            <p className="mt-1 text-xs text-slate-400">= Forward freight on RTO ({money(rto.forward_freight)}) + RTO return freight ({money(rto.rto_freight)}). COD fee shown separately (typically waived on RTO — not added).</p>
+            <p className="mt-1 text-xs text-slate-400">= Σ RTO return freight (charges.charged_weight_amount_rto). This is the RTO Shipping line used in Contribution Profit. The forward leg of these shipments is already inside Total Forward Shipping (never double-counted).</p>
+            <p className="mt-1 text-[11px] text-slate-500">Analytics only — round-trip cost of RTO shipments (forward + return): <b className="text-slate-300">{money(rto.round_trip_cost)}</b> (not used in profit).</p>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" data-testid="rto-cost-grid">
             <Stat l="Total RTO Shipments" v={cnt(rto.total)} testid="rc-count" />
             <Stat l="RTO Rate" v={rto.total !== undefined ? `${(rto.rate || 0).toFixed(1)}%` : NA} accent testid="rc-rate" />
             <Stat l="RTO Order Value" v={money(rto.order_value)} testid="rc-order-value" />
-            <Stat l="Fwd Freight on RTO" v={money(rto.forward_freight)} testid="rc-forward" />
+            <Stat l="Fwd Freight on RTO (analytics)" v={money(rto.forward_freight)} testid="rc-forward" />
             <Stat l="RTO Return Freight" v={money(rto.rto_freight)} testid="rc-return" />
             <Stat l="COD Fee on RTO" v={money(rto.cod_charges)} testid="rc-cod" />
             <Stat l="VAS on RTO" v="N/A" na testid="rc-vas" />
             <Stat l="Taxes on RTO" v="N/A" na testid="rc-tax" />
-            <Stat l="Total RTO Cost" v={money(rto.total_rto_cost)} accent testid="rc-total" />
-            <Stat l="Avg RTO Cost / Order" v={money(rto.avg_rto_cost)} accent testid="rc-avg" />
+            <Stat l="RTO Shipping (P&L)" v={money(rto.total_rto_cost)} accent testid="rc-total" />
+            <Stat l="Round-trip Cost (analytics)" v={money(rto.round_trip_cost)} testid="rc-avg" />
           </div>
-          <p className="text-xs text-slate-500">Actual charges from Shiprocket /shipments for all {cnt(rto.charge_coverage_of)} RTO shipments ({cnt(rto.charge_coverage)} with billing data). Forward freight & RTO return freight are kept strictly separate — no double counting.</p>
+          <p className="text-xs text-slate-500">Actual charges from Shiprocket /shipments for all {cnt(rto.charge_coverage_of)} RTO shipments ({cnt(rto.charge_coverage)} with billing data). Forward freight &amp; RTO return freight are separate fields — no double counting.</p>
+
+          {/* SHIPPING RECONCILIATION */}
+          {data?.shipping_reconciliation && (
+            <>
+              <H>Shiprocket Shipping Reconciliation</H>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" data-testid="ship-recon-grid">
+                <Stat l="Total Shipping Cost" v={money(data.shipping_reconciliation.total_shipping_cost)} accent testid="sr-total" />
+                <Stat l="Forward Shipping" v={money(data.shipping_reconciliation.forward_shipping_cost)} testid="sr-forward" />
+                <Stat l="RTO Shipping" v={money(data.shipping_reconciliation.rto_shipping_cost)} testid="sr-rto" />
+                <Stat l="Difference / Unreconciled" v={money(data.shipping_reconciliation.difference_unreconciled)} testid="sr-diff" />
+                <Stat l="Shipments Included" v={cnt(data.shipping_reconciliation.shipments_included)} testid="sr-ships" />
+                <Stat l="RTO Shipments" v={cnt(data.shipping_reconciliation.rto_shipments_included)} testid="sr-rtoships" />
+                <Stat l="COD (excluded from total)" v={money(data.shipping_reconciliation.cod_charges_excluded)} testid="sr-cod" />
+                <Stat l="Missing Freight Data" v={cnt(data.shipping_reconciliation.shipments_missing_charges)} na={!!data.shipping_reconciliation.shipments_missing_charges} testid="sr-missing" />
+              </div>
+              <p className="text-xs text-slate-500 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" /> {data.shipping_reconciliation.relationship} Date basis: {data.shipping_reconciliation.date_basis}. {data.shipping_reconciliation.reconciled ? "✓ Total = Forward + RTO (reconciled)." : "⚠ Not reconciled — see warnings."} Recharges/wallet top-ups excluded (cash movements, never shipping cost).</p>
+              {(data.shipping_reconciliation.warnings || []).map((w, i) => (
+                <p key={i} className="text-xs text-amber-300 flex items-start gap-1.5"><Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />{w.message}</p>
+              ))}
+            </>
+          )}
 
           {/* RTO COST TABLE */}
           <RtoCostTable data={rtoTable} courier={rtoCourier} setCourier={setRtoCourier} statusF={rtoStatusF} setStatusF={setRtoStatusF} product={rtoProduct} setProduct={setRtoProduct} />

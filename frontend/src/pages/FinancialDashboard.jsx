@@ -240,8 +240,8 @@ export default function FinancialDashboard() {
             <KPI l="Meta ROAS" v={m.meta_roas?.value == null ? NA : `${m.meta_roas.value}x`} sub="Meta-reported" testid="fin-metaroas" />
             <KPI l="MER" v={m.mer?.value == null ? NA : `${m.mer.value}x`} sub={`${m.mer?.revenue_basis} ÷ Meta spend`} testid="fin-mer" />
             <KPI l="COGS" v={r.cogs?.complete ? inr(r.cogs?.amount) : `${inr(r.cogs?.amount)} ⚠`} sub={r.cogs?.complete ? "complete" : `PARTIAL · ${r.cogs?.missing_orders} missing`} testid="fin-cogs" />
-            <KPI l="Forward Shipping" v={inr(r.shipping?.forward?.amount)} testid="fin-forward" />
-            <KPI l="RTO Shipping" v={inr(r.shipping?.rto?.amount)} testid="fin-rtoship" />
+            <KPI l="Forward Shipping" v={inr(r.shipping?.forward?.amount)} sub="Shiprocket /shipments · Shipment Date" testid="fin-forward" />
+            <KPI l="RTO Shipping" v={inr(r.shipping?.rto?.amount)} sub="Σ RTO return freight · all shipments" testid="fin-rtoship" />
             <KPI l="Payment Gateway Fees" v={r.gateway_fees?.configured ? inr(r.gateway_fees?.amount) : NA} sub={r.gateway_fees?.configured ? "" : "Not configured"} testid="fin-gateway" />
             <KPI l="Other Expenses" v={inr(r.other_expenses?.amount)} sub="expense date" testid="fin-otherexp" />
             <KPI l="Contribution Profit" v={inr(p.contribution_profit)} accent testid="fin-contribution" />
@@ -262,6 +262,28 @@ export default function FinancialDashboard() {
               ))}
             </div>
           </Card>
+
+          {/* Shipping Reconciliation */}
+          {r.shipping_reconciliation && (
+            <Card className="bg-[#141821] border-white/5 p-5" data-testid="fin-shipping-recon">
+              <p className="text-sm font-medium text-slate-200 mb-1">Shiprocket Shipping Reconciliation</p>
+              <p className="text-[11px] text-slate-500 mb-3">One authoritative source — the Shiprocket <b className="text-slate-300">/shipments</b> dataset (all shipments, matched + unmatched), on <b className="text-slate-300">{r.shipping_reconciliation.date_basis}</b> basis. The Business Dashboard uses these exact numbers.</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                <KPI l="Total Shipping Cost" v={inr(r.shipping_reconciliation.total_shipping_cost)} accent testid="recon-total" />
+                <KPI l="Forward Shipping" v={inr(r.shipping_reconciliation.forward_shipping_cost)} testid="recon-forward" />
+                <KPI l="RTO Shipping" v={inr(r.shipping_reconciliation.rto_shipping_cost)} testid="recon-rto" />
+                <KPI l="Difference / Unreconciled" v={inr(r.shipping_reconciliation.difference_unreconciled)} sub={r.shipping_reconciliation.reconciled ? "✓ reconciled (Total = Forward + RTO)" : "⚠ not reconciled"} testid="recon-diff" />
+                <KPI l="Shipments Included" v={r.shipping_reconciliation.shipments_included} sub={`${r.shipping_reconciliation.shipments_matched} matched · ${r.shipping_reconciliation.shipments_unmatched} unmatched`} testid="recon-ships" />
+                <KPI l="RTO Shipments" v={r.shipping_reconciliation.rto_shipments_included} testid="recon-rtoships" />
+                <KPI l="COD Charges (excluded)" v={inr(r.shipping_reconciliation.cod_charges_excluded)} sub="separate — not in shipping total / P&L" testid="recon-cod" />
+                <KPI l="Missing Freight Data" v={r.shipping_reconciliation.shipments_missing_charges} sub={r.shipping_reconciliation.shipments_missing_charges ? "PARTIAL — not treated as ₹0" : "complete"} testid="recon-missing" />
+              </div>
+              <p className="text-[11px] text-slate-500 mt-3">{r.shipping_reconciliation.relationship} Fields: {r.shipping_reconciliation.fields_used?.forward_shipping}; {r.shipping_reconciliation.fields_used?.rto_shipping}. Recharges/wallet top-ups are excluded (cash movements, never shipping cost).</p>
+              {(r.shipping_reconciliation.warnings || []).map((w, i) => (
+                <div key={i} className="mt-2 flex items-start gap-1.5 text-xs text-amber-300"><TriangleAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" />{w.message}</div>
+              ))}
+            </Card>
+          )}
 
           {/* Warnings */}
           {(r.warnings || []).length > 0 && (

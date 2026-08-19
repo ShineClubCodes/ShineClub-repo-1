@@ -16,6 +16,8 @@ from database import db, now_iso
 from auth import get_current_user
 from shiprocket_integration import RTO_STATUSES
 from shopify_integration import get_net_sales
+from shipping import compute_shipping
+from shipping import DATE_LABEL
 
 finance_router = APIRouter(prefix="/finance", tags=["finance"])
 SETTINGS_ID = "singleton"
@@ -341,8 +343,6 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     cogs_missing_orders = 0
     cogs_missing_revenue = 0.0
     cogs_breakdown = defaultdict(lambda: {"name": None, "units": 0, "cogs": 0.0})
-    forward = rto_ship = 0.0
-    fwd_missing = 0
 
     for o in orders:
         ns = o.get("normalized_status") or "Other"
@@ -382,19 +382,18 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         if order_missing:
             cogs_missing_orders += 1
             cogs_missing_revenue += (o.get("net_revenue") or 0)
-        # shipping (actual, order-enriched from /shipments)
-        ff = o.get("forward_freight")
-        rf = o.get("rto_freight")
-        if ff is not None:
-            forward += ff
-        else:
-            fwd_missing += 1
-        if rf is not None:
-            rto_ship += rf
 
-    forward = round(forward, 2); rto_ship = round(rto_ship, 2)
     cogs_total = round(cogs_total, 2)
-    total_shipping = round(forward + rto_ship, 2)
+
+    # SHIPPING — SINGLE authoritative source (shared shipping service). Sourced from the
+    # full `shipments` collection on SHIPMENT DATE basis (all shipments incl. unmatched),
+    # NOT order-level fields. Identical numbers to the Business Dashboard by construction.
+    ship = await compute_shipping(st.isoformat(), e.isoformat())
+    forward = ship["forward_shipping"] or 0.0
+    rto_ship = ship["rto_shipping"] or 0.0
+    total_shipping = ship["total_shipping"] or 0.0
+    fwd_missing = ship["shipments_missing_charges"]
+    warnings.extend(ship["warnings"])
 
     # Advertising — Meta (base spend by ad date) + configurable tax => Total Ad Cost
     meta_cfg = await db.meta_config.find_one({"_id": "singleton"})
@@ -443,9 +442,6 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
                          "affected_orders": cogs_missing_orders,
                          "affected_revenue": round(cogs_missing_revenue, 2),
                          "skus": sorted(cogs_missing_skus)[:50]})
-    if fwd_missing:
-        warnings.append({"type": "missing_shipping",
-                         "message": f"{fwd_missing} order(s) have no actual Shiprocket forward-freight yet (e.g. new/unshipped)."})
 
     # P&L
     ad_spend_for_pl = total_ad_cost      # Phase-7 rule: Total Ad Cost used in profit math
@@ -506,9 +502,17 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
                  "breakdown": sorted([{"product": v["name"], "sku": k, "units": v["units"],
                                        "total_cogs": round(v["cogs"], 2)} for k, v in cogs_breakdown.items()],
                                      key=lambda x: -x["total_cogs"])[:50]},
-        "shipping": {"forward": {"amount": forward, "source": "Shiprocket /shipments", "date_basis": DATE_LABELS[basis]},
-                     "rto": {"amount": rto_ship, "source": "Shiprocket /shipments"},
-                     "total": total_shipping, "definition": "Forward + RTO (no double counting)"},
+        "shipping": {"forward": {"amount": ship["forward_shipping"], "source": "Shiprocket /shipments (all shipments)", "date_basis": DATE_LABEL},
+                     "rto": {"amount": ship["rto_shipping"], "source": "Shiprocket /shipments (all shipments)"},
+                     "cod_charges": {"amount": ship["cod_charges"], "note": "COD collection fee — shown separately; NOT in shipping total or Contribution."},
+                     "total": ship["total_shipping"], "available": ship["available"],
+                     "date_basis": DATE_LABEL,
+                     "definition": "Forward Shipping (Σ forward_freight, all shipments) + RTO Shipping (Σ rto_freight). No double counting. Shipment Date basis."},
+        "shipping_reconciliation": ship["reconciliation"] | {"fields_used": ship["fields_used"],
+                                    "shipments_total": ship["shipments_total"], "shipments_matched": ship["shipments_matched"],
+                                    "shipments_unmatched": ship["shipments_unmatched"], "shipments_missing_charges": ship["shipments_missing_charges"],
+                                    "shipments_with_forward": ship["shipments_with_forward"], "shipments_with_rto_freight": ship["shipments_with_rto_freight"],
+                                    "rto_round_trip_cost": ship["rto_round_trip_cost"], "warnings": ship["warnings"]},
         "advertising": {"base_ad_spend": base_ad_spend, "tax_rate": tax_rate, "tax_amount": ad_tax,
                         "total_ad_cost": total_ad_cost, "source": "Meta Ads", "date_basis": "Meta Ad Spend Date",
                         "definition": "Total Ad Cost = Base Meta spend + configured tax; used in profit math"},

@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends
 from database import db
 from auth import get_current_user
 from shiprocket_integration import RTO_STATUSES
+from shipping import compute_shipping
 
 dashboard_router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -109,22 +110,30 @@ async def _shipment_metrics(start: date, end: date) -> dict:
             by_courier[cname] += 1
             by_value[_val_bucket(ov) if ov is not None else "Unknown value"] += 1
 
-    avail = (fwd_all > 0 or rto_all > 0)
-    total_rto_cost = round(rto_fwd + rto_return, 2)
-    total_shipment_cost = round(fwd_all + rto_all + cod_all, 2)
+    # COST FIGURES come from the SINGLE authoritative shipping service (same code path
+    # used by the Financial Dashboard) so the two can never diverge again.
+    sh = await compute_shipping(start.isoformat(), end.isoformat())
+    avail = sh["available"]
+    fwd_auth = sh["forward_shipping"] or 0.0            # Σ forward_freight (all shipments)
+    rto_auth = sh["rto_shipping"] or 0.0                # Σ rto_freight (return leg)
+    cod_auth = sh["cod_charges"] or 0.0                 # separate, NOT in total
+    total_shipping_auth = sh["total_shipping"] or 0.0   # Forward + RTO (no COD)
+    round_trip_rto = sh["rto_round_trip_cost"] or 0.0   # analytics: fwd+return of RTO shipments
 
     shipment_cost = {
         "total_shipments": total, "forward_shipments": n_fwd, "rto_shipments": n_rto,
         "delivered_shipments": n_delivered, "cancelled_shipments": n_cancelled,
         "matched_shipments": matched, "unmatched_shipments": total - matched,
-        "total_forward_freight": round(fwd_all, 2) if avail else None,
-        "total_rto_freight": round(rto_all, 2) if avail else None,
-        "total_cod_charges": round(cod_all, 2) if avail else None,
+        "total_forward_freight": round(fwd_auth, 2) if avail else None,
+        "total_rto_freight": round(rto_auth, 2) if avail else None,
+        "total_cod_charges": round(cod_auth, 2) if avail else None,
         "total_ndr_charges": None, "vas_charges": None, "gst_taxes": None, "adjustments": None,
-        "total_actual_shipment_cost": total_shipment_cost if avail else None,
-        "avg_cost_per_shipment": round(total_shipment_cost / total, 2) if (avail and total) else None,
-        "avg_forward_freight": round(fwd_all / n_fwd, 2) if (avail and n_fwd) else None,
-        "avg_rto_freight": round(rto_all / n_rto_freight, 2) if (avail and n_rto_freight) else None,
+        # AUTHORITATIVE total shipping = Forward + RTO (COD shown separately, not added).
+        "total_actual_shipment_cost": round(total_shipping_auth, 2) if avail else None,
+        "total_shipment_cost_with_cod": round(total_shipping_auth + cod_auth, 2) if avail else None,
+        "avg_cost_per_shipment": round(total_shipping_auth / total, 2) if (avail and total) else None,
+        "avg_forward_freight": round(fwd_auth / n_fwd, 2) if (avail and n_fwd) else None,
+        "avg_rto_freight": round(rto_auth / n_rto_freight, 2) if (avail and n_rto_freight) else None,
     }
     rto = {
         "total_orders": total, "total": n_rto,
@@ -132,22 +141,30 @@ async def _shipment_metrics(start: date, end: date) -> dict:
         "rate": round(n_rto / total * 100, 2) if total else 0,
         "delivered": n_delivered,
         "order_value": round(rto_order_value, 2),
-        "forward_freight": round(rto_fwd, 2) if avail else None,
-        "rto_freight": round(rto_return, 2) if avail else None,
+        "forward_freight": round(rto_fwd, 2) if avail else None,       # forward leg of RTO shipments (analytics)
+        "rto_freight": round(rto_auth, 2) if avail else None,          # authoritative RTO Shipping (return leg)
         "cod_charges": round(rto_cod, 2) if avail else None,
         "vas_charges": None, "taxes": None,
-        "total_rto_cost": total_rto_cost if avail else None,
-        "avg_rto_cost": round(total_rto_cost / n_rto, 2) if (avail and n_rto) else None,
+        # AUTHORITATIVE RTO Shipping (P&L) = Σ rto_freight (return leg). Same number everywhere.
+        "total_rto_cost": round(rto_auth, 2) if avail else None,
+        # analytics only: total money spent on shipments that ended in RTO (forward + return)
+        "round_trip_cost": round(round_trip_rto, 2) if avail else None,
+        "avg_rto_cost": round(rto_auth / n_rto, 2) if (avail and n_rto) else None,
         "charge_coverage": rto_charge_cov, "charge_coverage_of": n_rto,
         "by_courier": sorted([{"courier": k, "rto": v} for k, v in by_courier.items()], key=lambda x: -x["rto"])[:12],
         "by_value": [{"range": r, "rto": by_value.get(r, 0)} for r in ["₹0–499", "₹500–999", "₹1000–1999", "₹2000+", "Unknown value"]],
     }
     return {
         "shipment_cost": shipment_cost, "rto": rto, "shipping_available": avail,
+        "shipping_reconciliation": sh["reconciliation"] | {"fields_used": sh["fields_used"],
+            "shipments_total": sh["shipments_total"], "shipments_matched": sh["shipments_matched"],
+            "shipments_unmatched": sh["shipments_unmatched"], "shipments_missing_charges": sh["shipments_missing_charges"],
+            "shipments_with_forward": sh["shipments_with_forward"], "shipments_with_rto_freight": sh["shipments_with_rto_freight"],
+            "rto_round_trip_cost": sh["rto_round_trip_cost"], "warnings": sh["warnings"]},
         "courier_logistics": dict(clog),
-        "sums": {"fwd_all": fwd_all, "rto_all": rto_all, "cod_all": cod_all,
+        "sums": {"fwd_all": fwd_auth, "rto_all": rto_auth, "cod_all": cod_auth,
                  "fwd_matched": fwd_matched, "rto_matched": rto_matched, "cod_matched": cod_matched,
-                 "total_rto_cost": total_rto_cost, "total_shipment_cost": total_shipment_cost},
+                 "total_rto_cost": round(rto_auth, 2), "total_shipment_cost": round(total_shipping_auth, 2)},
         "match": {"total": total, "matched": matched, "unmatched": total - matched},
     }
 
@@ -255,13 +272,15 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
         # settlement — NOT available via API
         "settled_amount": None,
         "pending_settlement": None,
-        # shipping/logistics — ACTUAL charges from the FULL /shipments dataset
+        # shipping/logistics — SINGLE authoritative source (shared shipping service).
+        # Forward + RTO (COD separate). Same numbers as the Financial Dashboard.
         "forward_shipping": round(S["fwd_all"], 2) if shipping_available else None,
         "rto_charge": round(S["rto_all"], 2) if shipping_available else None,
-        "rto_cost_total": S["total_rto_cost"] if shipping_available else None,
+        "rto_cost_total": S["total_rto_cost"] if shipping_available else None,   # = RTO Shipping (return leg)
+        "rto_round_trip_cost": sm["rto"].get("round_trip_cost") if shipping_available else None,  # analytics only
         "total_shipping": round(S["fwd_all"] + S["rto_all"], 2) if shipping_available else None,
-        "total_shipment_cost": S["total_shipment_cost"] if shipping_available else None,
-        "cod_charges": round(S["cod_all"], 2) if shipping_available else None,
+        "total_shipment_cost": S["total_shipment_cost"] if shipping_available else None,  # = total_shipping (no COD)
+        "cod_charges": round(S["cod_all"], 2) if shipping_available else None,   # separate, not in total/P&L
         "other_charges": None,
         # expenses
         "total_expenses": total_expenses,
@@ -363,6 +382,7 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
         "kpis": kpis, "fulfilment": fulfilment, "rto": rto,
         "shipment_cost": shipment_cost,
         "shipment_match": sm["match"],
+        "shipping_reconciliation": sm["shipping_reconciliation"],
         "couriers": courier_rows, "products": product_rows,
         "alerts": alerts, "rto_threshold": threshold,
         "series": series, "expense_categories": expense_categories,
