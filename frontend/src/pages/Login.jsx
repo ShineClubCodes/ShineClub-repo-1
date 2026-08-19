@@ -28,15 +28,15 @@ export default function Login() {
 
   return (
     <div className="min-h-screen flex bg-[#0d0f14] text-slate-100">
-      <div className="hidden lg:flex flex-col justify-between w-[46%] p-14 bg-gradient-to-br from-[#12151d] to-[#1b1205] border-r border-white/5">
+      <div className="hidden lg:flex flex-col justify-between w-[46%] p-14 bg-gradient-to-br from-white to-amber-50 border-r border-black/10">
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-xl bg-amber-400 text-black grid place-items-center">
             <Gem className="h-5 w-5" />
           </div>
-          <span className="text-lg font-semibold tracking-tight">ShineClub</span>
+          <span className="text-lg font-semibold tracking-tight text-slate-900">ShineClub</span>
         </div>
         <div>
-          <h1 className="text-4xl font-semibold leading-tight tracking-tight">
+          <h1 className="text-4xl font-semibold leading-tight tracking-tight text-slate-900">
             Profitability,<br />reconciled to the rupee.
           </h1>
           <p className="mt-5 text-slate-400 max-w-md">
