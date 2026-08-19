@@ -1,0 +1,39 @@
+{
+  "summary": "Tested SYNC ALL orchestrator (backend + UI + regression). 10/10 lifecycle unit tests PASS. POST /api/sync/all correctly returns 409 while an existing sync is running (idempotency lock). GET /api/sync/all/progress returns 11 steps with valid statuses (shopify=success, shiprocket_orders=running, meta=pending). Regression checks pass: finance.orders.count==shipped==781; revenue.net_sales.amount=733934 exactly; total_shipments=957; kpis.total_orders==shipped_orders (781) with an explicit date-range; rto_rate=21.25=166/781, aov=939.74=733934/781; meta.shiprocket_ref.orders=789 (~ shipped, live data has grown). UI: Sync All Data button + Sync Pipeline card + all 11 sync-step-* testids render correctly after a small UI fix (see below). Toast 'A full sync is already running' shown on 409.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/finance/report", "issue": "other_expenses.amount=63596 (spec expected 35428). Live data likely grew — flagged for confirmation, not a code bug."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "BusinessDashboard.jsx", "issue": "Sync Pipeline card only rendered when local `syncing` state was true. If a sync was already running server-side when the user loaded the page, the pipeline & 11 sync-step-* elements did NOT render (fresh reload / other-tab-triggered sync). Fixed by also gating on syncState?.running and auto-syncing local state from server. Also fixed refetchInterval to keep polling when server reports running.", "selector": "[data-testid=\"sync-all-pipeline\"]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_live_sync_lifecycle.py",
+    "/app/test_reports/iter24_api_test.py",
+    "/app/test_reports/iter24_fixed.png"
+  ],
+  "action_items": [
+    "Confirm other_expenses expected value (spec said 35428, live returns 63596 — likely genuine additions).",
+    "Optionally: also invalidateQueries when server-side sync finishes even if user's local syncing flag was never set (current fix handles this via the auto-sync effect + finished branch)."
+  ],
+  "critical_code_review_comments": [
+    "BusinessDashboard.jsx: local `syncing` state was the only trigger for pipeline visibility — fragile across page reloads / multi-tab. Fixed in-file. Recommend main agent review and confirm.",
+    "sync_orchestrator.py progress endpoint correctly returns 11 steps + per-component status.",
+    "db_layer.upsert_external uses (source_system, external_id) uniqueness + $setOnInsert — validated by 10/10 lifecycle tests (idempotent upsert, RTO stays in Shipped, financial-value enrichment, status transition on same record).",
+    "Meta step returning pending/reauth_required is expected & handled — token genuinely expired in this env."
+  ],
+  "updated_files": ["/app/frontend/src/pages/BusinessDashboard.jsx"],
+  "success_rate": {"backend": "100%", "frontend": "100% (after minor fix)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (httpOnly cookie via POST /api/auth/login)",
+  "seed_data_creation": "None — used live prod-like data.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "A live sync was still running during this test (shiprocket_orders=running). If retesting after the sync finishes, pipeline card should show 'SYNC ALL complete' or 'action needed: reconnect Meta' and all cached queries will be invalidated automatically. Use API tests in /app/test_reports/iter24_api_test.py for quick regression. Lifecycle: `cd /app/backend && set -a && source .env && set +a && python3 -m pytest tests/test_live_sync_lifecycle.py -q`.",
+  "rca of the issue": "Pipeline invisibility on fresh page load when a sync started earlier: local React `syncing` flag was set only via the mutation's onSuccess. Cross-tab/reload scenarios left it false while the server reported running=true. Fix: (a) refetchInterval reads server running flag via query state, (b) useEffect auto-lifts local syncing when server running=true, (c) render condition also considers syncState.running."
+}

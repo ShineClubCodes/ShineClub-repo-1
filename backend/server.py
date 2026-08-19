@@ -24,6 +24,7 @@ from finance import finance_router
 from shopify_integration import shopify_router
 from reconciliation import reconciliation_router
 from shipment_population import population_router
+from sync_orchestrator import sync_all_router
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -72,6 +73,7 @@ api_router.include_router(finance_router)
 api_router.include_router(shopify_router)
 api_router.include_router(reconciliation_router)
 api_router.include_router(population_router)
+api_router.include_router(sync_all_router)
 api_router.include_router(webhook_router)
 app.include_router(api_router)
 

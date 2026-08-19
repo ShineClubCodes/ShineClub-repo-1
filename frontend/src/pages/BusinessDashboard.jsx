@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState, useEffect } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from "recharts";
-import { Loader2, Info, TriangleAlert } from "lucide-react";
+import { Loader2, Info, TriangleAlert, RefreshCw, CheckCircle2, XCircle, Clock } from "lucide-react";
+import { toast } from "sonner";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const num = (n) => new Intl.NumberFormat("en-IN").format(n || 0);
@@ -151,6 +152,31 @@ export default function BusinessDashboard() {
   const { data: recon } = useQuery({ queryKey: ["sr-recon"], queryFn: async () => (await api.get("/dashboard/reconciliation")).data });
   const { data: pop } = useQuery({ queryKey: ["biz-pop", start, end], queryFn: async () => (await api.get("/recon/population/summary", { params: { start, end } })).data });
 
+  // ---- ONE-BUTTON "SYNC ALL DATA" — production reconciliation across every integration ----
+  const qc = useQueryClient();
+  const [syncing, setSyncing] = useState(false);
+  const { data: syncState } = useQuery({
+    queryKey: ["sync-all-progress"],
+    queryFn: async () => (await api.get("/sync/all/progress")).data,
+    refetchInterval: (q) => ((syncing || q?.state?.data?.running) ? 1500 : false),
+  });
+  useEffect(() => {
+    // If a server-side sync is running from a previous trigger, reflect that in local state
+    if (!syncing && syncState?.running) setSyncing(true);
+    if (syncing && syncState?.finished) {
+      setSyncing(false);
+      qc.invalidateQueries();   // refresh EVERY dashboard/panel with the freshly-synced data
+      const s = syncState.status;
+      (s === "success" ? toast.success : s === "partial" ? toast.warning : toast.error)(syncState.summary || "Sync finished");
+    }
+  }, [syncing, syncState?.finished]);
+  const syncAll = useMutation({
+    mutationFn: async () => (await api.post("/sync/all")).data,
+    onSuccess: () => { setSyncing(true); toast.message("SYNC ALL started — fetching, reconciling & recalculating…"); },
+    onError: (e) => toast.error(e.response?.data?.detail || "Could not start sync"),
+  });
+  const STEP_ICON = { success: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />, failed: <XCircle className="h-3.5 w-3.5 text-red-400" />, reauth_required: <TriangleAlert className="h-3.5 w-3.5 text-amber-400" />, stale: <TriangleAlert className="h-3.5 w-3.5 text-amber-400" />, running: <Loader2 className="h-3.5 w-3.5 text-blue-400 animate-spin" />, skipped: <Clock className="h-3.5 w-3.5 text-slate-500" />, pending: <Clock className="h-3.5 w-3.5 text-slate-600" /> };
+
   const k = data?.kpis || {}; const rto = data?.rto || {}; const series = data?.series || []; const sc = data?.shipment_cost || {};
   const has = data?.has_orders;
 
@@ -159,10 +185,35 @@ export default function BusinessDashboard() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h2 className="text-2xl font-semibold tracking-tight">Business Dashboard</h2><p className="text-xs text-slate-500 mt-0.5">{start} → {end} · Shiprocket — single source of truth</p></div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <Button size="sm" onClick={() => syncAll.mutate()} disabled={syncing || syncAll.isPending} className="bg-emerald-500 text-black hover:bg-emerald-400 font-medium" data-testid="sync-all-btn">
+            {syncing ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1.5" />}{syncing ? "Syncing…" : "Sync All Data"}
+          </Button>
           {RANGES.map(([id, l]) => <Button key={id} size="sm" variant={range === id ? "default" : "outline"} data-testid={`range-${id}`} onClick={() => setRange(id)} className={range === id ? "bg-amber-400 text-black hover:bg-amber-300" : "border-white/10 text-slate-300"}>{l}</Button>)}
           {range === "custom" && (<><Input type="date" value={cs} onChange={(e) => setCs(e.target.value)} className="w-36 h-9 bg-[#141821] border-white/10" data-testid="range-custom-start" /><Input type="date" value={ce} onChange={(e) => setCe(e.target.value)} className="w-36 h-9 bg-[#141821] border-white/10" data-testid="range-custom-end" /></>)}
         </div>
       </div>
+
+      {(syncing || syncState?.running || (syncState?.finished && syncState?.components)) && (
+        <Card className="bg-[#141821] border-white/5 p-4" data-testid="sync-all-pipeline">
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-sm font-medium text-slate-200">Sync Pipeline</p>
+            <span className={`text-xs ${syncState?.status === "failed" ? "text-red-400" : syncState?.status === "partial" ? "text-amber-400" : "text-slate-400"}`}>{syncState?.summary || "Running…"}</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-1.5">
+            {(syncState?.steps || []).map((st) => {
+              const c = (syncState?.components || {})[st.key] || { status: "pending" };
+              return (
+                <div key={st.key} className="flex items-center gap-2 text-xs" data-testid={`sync-step-${st.key}`} title={c.message || ""}>
+                  {STEP_ICON[c.status] || STEP_ICON.pending}
+                  <span className="text-slate-300 truncate">{st.label}</span>
+                  {c.status === "reauth_required" && <span className="text-amber-400 text-[10px]">reconnect</span>}
+                  {c.status === "stale" && <span className="text-amber-400 text-[10px]">stale</span>}
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       {!isLoading && !data?.shiprocket_connected && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3 text-sm text-amber-200" data-testid="sr-notice"><Info className="h-4 w-4 mt-0.5 shrink-0" /><span>Shiprocket isn't connected — metrics show N/A. Connect it from the Shiprocket page.</span></div>
