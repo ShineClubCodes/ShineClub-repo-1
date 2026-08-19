@@ -1,0 +1,639 @@
+{
+  "base": "https://eshop-metrics.preview.emergentagent.com/api",
+  "checks": [
+    {
+      "detail": "{\"email\":\"shop.shineclub@gmail.com\",\"name\":\"ShineClub Owner\",\"role\":\"admin\",\"created_at\":\"2026-08-18T10:05:54.008636+00:00\",\"id\":\"6a842e8232b02de2a0d8ec95\"}",
+      "name": "login",
+      "passed": true
+    },
+    {
+      "detail": "{\"status_map\":{\"shipped\":[\"Shipped\",\"In Transit\",\"Out for Delivery\",\"Picked Up\",\"Delivered\",\"NDR / Delivery Exception\",\"RTO Initiated\",\"RTO In Transit\",\"RTO Received\",\"RTO Delivered\",\"Returned\"],\"delivered\":[\"Delivered\"],\"rto\":[\"RTO Initiated\",\"RTO In Transit\",\"RTO Received\",\"RTO Delivered\",\"Returne",
+      "name": "population summary 200",
+      "passed": true
+    },
+    {
+      "detail": {
+        "dq": 0,
+        "vr": 0
+      },
+      "name": "primary unavailable is zero",
+      "passed": true
+    },
+    {
+      "detail": {
+        "shipped_orders": 781,
+        "total": 781,
+        "with": 781
+      },
+      "name": "all shipped have financial value",
+      "passed": true
+    },
+    {
+      "detail": {
+        "duplicate_suppressed": 0,
+        "neither_source_available": 0,
+        "shiprocket_only": 8,
+        "shopify_only": 0,
+        "shopify_shiprocket_conflict": 0,
+        "shopify_shiprocket_reconciled": 773,
+        "value_from_shiprocket": 11184.0,
+        "value_from_shopify": 0.0,
+        "value_reconciled_both": 722750.0
+      },
+      "name": "value reconciliation breakdown keys present",
+      "passed": true
+    },
+    {
+      "detail": 0,
+      "name": "neither source available is zero",
+      "passed": true
+    },
+    {
+      "detail": {
+        "duplicate_suppressed": 0,
+        "neither_source_available": 0,
+        "shipped_financial_value_unavailable": 0,
+        "shipped_sales_total": 733934.0,
+        "shipped_with_financial_value": 781,
+        "shiprocket_only": 8,
+        "shopify_only": 0,
+        "shopify_shiprocket_conflict": 0,
+        "shopify_shiprocket_reconciled": 773,
+        "total_shipped_shipments": 781,
+        "value_from_shiprocket": 11184.0,
+        "value_from_shopify": 0.0,
+        "value_reconciled_both": 722750.0
+      },
+      "name": "reconciled plus source-only covers shipped",
+      "passed": true
+    },
+    {
+      "detail": 733934.0,
+      "name": "shipped sales positive plausible",
+      "passed": true
+    },
+    {
+      "detail": {
+        "cancelled_before_dispatch": 145,
+        "delivered_orders": 524,
+        "rto_orders": 166,
+        "shipped_orders": 781,
+        "total_shipments": 957,
+        "unmatched_shipments": 17,
+        "unshipped_pending": 31
+      },
+      "name": "full population no 373 regression",
+      "passed": true
+    },
+    {
+      "detail": {
+        "cancelled_before_dispatch": 145,
+        "delivered_orders": 524,
+        "rto_orders": 166,
+        "shipped_orders": 781,
+        "total_shipments": 957,
+        "unmatched_shipments": 17,
+        "unshipped_pending": 31
+      },
+      "name": "population expected shipped/delivered/rto/cancelled/pending ranges",
+      "passed": true
+    },
+    {
+      "detail": 17,
+      "name": "unmatched shipments small",
+      "passed": true
+    },
+    {
+      "detail": {
+        "formula": "Total Shipments = Shipped + Cancelled-before-dispatch + Unshipped/Pending + Other",
+        "reconciles": true
+      },
+      "name": "population reconciliation identity true",
+      "passed": true
+    },
+    {
+      "detail": "{\"count\":781,\"rows\":[{\"shipment_id\":\"1321786956\",\"sr_order_id\":\"1325502035\",\"channel_order_id\":\"1049\",\"awb\":\"SF3158155632KR\",\"shipment_status\":\"Delivered\",\"original_status\":\"DELIVERED\",\"order_date\":null,\"shipment_date\":\"2026-05-04T23:22:00\",\"sales_value\":699.0,\"shopify_value\":699.0,\"shiprocket_value",
+      "name": "shipped shipments endpoint 200",
+      "passed": true
+    },
+    {
+      "detail": {
+        "endpoint_count": 781,
+        "summary": 781
+      },
+      "name": "shipped rows count matches summary",
+      "passed": true
+    },
+    {
+      "detail": {
+        "awb": "SF3158155632KR",
+        "bucket": "shipped",
+        "channel_order_id": "1049",
+        "cod_handling_fee": 49.0,
+        "courier": null,
+        "financial_value_available": true,
+        "forward_freight": 198.36,
+        "is_delivered": true,
+        "is_duplicate": false,
+        "is_rto": false,
+        "is_shipped": true,
+        "matched": true,
+        "order_date": null,
+        "original_status": "DELIVERED",
+        "reconciliation_status": "shopify_shiprocket_reconciled",
+        "rto_freight": 0.0,
+        "sales_value": 699.0,
+        "shipment_date": "2026-05-04T23:22:00",
+        "shipment_id": "1321786956",
+        "shipment_status": "Delivered",
+        "shiprocket_value": 699.0,
+        "shopify_match": true,
+        "shopify_value": 699.0,
+        "sr_order_id": "1325502035",
+        "value_source": "shopify_shiprocket_reconciled"
+      },
+      "name": "row financial fields present",
+      "passed": true
+    },
+    {
+      "detail": {
+        "sample": [],
+        "unavailable_count": 0
+      },
+      "name": "no shipped row unavailable",
+      "passed": true
+    },
+    {
+      "detail": {
+        "shiprocket_only": 8,
+        "shopify_shiprocket_reconciled": 773
+      },
+      "name": "previously-unmatched style Shiprocket-only values present",
+      "passed": true
+    },
+    {
+      "detail": {
+        "dedup_sum": 733934.0,
+        "duplicate_rows": 0,
+        "duplicate_suppressed_summary": 0,
+        "summary_shipped_sales": 733934.0
+      },
+      "name": "deduped row sum equals shipped sales",
+      "passed": true
+    },
+    {
+      "detail": {
+        "duplicate_rows": 0,
+        "repeated_keys_count": 0,
+        "summary": 0
+      },
+      "name": "duplicate repeated orders suppressed when present",
+      "passed": true
+    },
+    {
+      "detail": "{\"done\":0,\"fail\":0,\"ok\":0,\"running\":false,\"total\":0,\"updated_at\":\"2026-08-19T09:15:01.884126+00:00\"}",
+      "name": "enrich progress endpoint 200",
+      "passed": true
+    },
+    {
+      "detail": {
+        "done": 0,
+        "fail": 0,
+        "ok": 0,
+        "running": false,
+        "total": 0,
+        "updated_at": "2026-08-19T09:15:01.884126+00:00"
+      },
+      "name": "enrichment completed/not running",
+      "passed": false
+    },
+    {
+      "detail": "{\"status\":\"started\"}",
+      "name": "enrich start accepted",
+      "passed": true
+    },
+    {
+      "detail": "{\"period\":{\"start\":\"2024-01-01\",\"end\":\"2026-12-31\"},\"date_basis\":\"order_date\",\"date_basis_label\":\"Order Date\",\"partial_incomplete\":true,\"data_quality\":\"PARTIALLY RECONCILED\",\"net_sales_source\":\"shopify_realized\",\"net_sales_method\":\"order_level_realized\",\"revenue\":{\"gross_order_value\":{\"amount\":36384",
+      "name": "finance report 200",
+      "passed": true
+    },
+    {
+      "detail": {
+        "forward": 115810.77,
+        "rto": 16288.19,
+        "total": 132098.96
+      },
+      "name": "finance shipping regression ranges",
+      "passed": true
+    },
+    {
+      "detail": {
+        "cod_charges_excluded": 29040.26,
+        "date_basis": "Shipment Date",
+        "difference_unreconciled": 0.0,
+        "fields_used": {
+          "cod_charges": "shipments.cod_fee \u2190 Shiprocket /shipments charges.cod_charges (reported separately; NOT in shipping total or P&L)",
+          "date_basis": "Shipment Date",
+          "excluded": "Shiprocket wallet recharges / top-ups (they are cash movements in `expenses`, never shipping cost).",
+          "forward_shipping": "shipments.forward_freight \u2190 Shiprocket /shipments charges.charge_weight_amount (fallback applied_weight_amount)",
+          "rto_shipping": "shipments.rto_freight \u2190 Shiprocket /shipments charges.charged_weight_amount_rto",
+          "source": "Shiprocket /shipments (authoritative). ALL shipments in range, matched + unmatched."
+        },
+        "forward_shipping_cost": 115810.77,
+        "reconciled": true,
+        "relationship": "Total Shipping = Forward Shipping + RTO Shipping (COD is separate, not in the total).",
+        "rto_round_trip_cost": 40216.28,
+        "rto_shipments_included": 166,
+        "rto_shipping_cost": 16288.19,
+        "shipments_included": 957,
+        "shipments_matched": 373,
+        "shipments_missing_charges": 161,
+        "shipments_total": 957,
+        "shipments_unmatched": 584,
+        "shipments_with_forward": 796,
+        "shipments_with_rto_freight": 170,
+        "total_shipping_cost": 132098.96,
+        "warnings": [
+          {
+            "message": "161 of 957 shipments have no actual Shiprocket freight yet (e.g. new/unbilled). Shipping cost is PARTIAL for this period \u2014 not treated as \u20b90.",
+            "type": "shipping_partial"
+          }
+        ]
+      },
+      "name": "finance shipping reconciliation diff zero",
+      "passed": true
+    },
+    {
+      "detail": 29040.26,
+      "name": "COD handling fee separate once",
+      "passed": true
+    },
+    {
+      "detail": "order_level_realized",
+      "name": "finance net_sales_method order_level_realized",
+      "passed": true
+    },
+    {
+      "detail": "{\"start\":\"2024-01-01\",\"end\":\"2026-12-31\",\"shiprocket_connected\":true,\"has_orders\":true,\"kpis\":{\"total_orders\":373,\"total_quantity\":622,\"gross_revenue\":363840.06,\"total_discounts\":0,\"net_revenue\":363840.06,\"total_order_value\":363840.06,\"money_received\":194458.0,\"money_to_be_received\":96804.0,\"aov\":97",
+      "name": "dashboard 200",
+      "passed": true
+    },
+    {
+      "detail": {
+        "finance_total": 132098.96,
+        "forward_shipping": 115810.77,
+        "rto_charge": 16288.19,
+        "total_shipping": 132098.96
+      },
+      "name": "dashboard shipping equals finance",
+      "passed": true
+    },
+    {
+      "detail": "{\"rule\":\"delivered\",\"rule_label\":\"Delivered only \u2014 revenue realized when Shiprocket marks the order Delivered (net of refunds). Cash-basis; most conservative.\",\"metrics\":{\"shopify_net_sales\":760906.0,\"shipped_sales\":311461.0,\"realized_net_sales\":170632.0},\"difference_explained\":{\"shopify_minus_reali",
+      "name": "recon summary 200",
+      "passed": true
+    },
+    {
+      "detail": {
+        "available": true,
+        "funnel_len": 8,
+        "metrics": {
+          "realized_net_sales": 170632.0,
+          "shipped_sales": 311461.0,
+          "shopify_net_sales": 760906.0
+        },
+        "rule": "delivered"
+      },
+      "name": "recon summary 3 metrics and funnel",
+      "passed": true
+    }
+  ],
+  "errors": [],
+  "passed": false,
+  "snapshots": {
+    "dashboard_kpis_shipping": {
+      "forward_shipping": 115810.77,
+      "rto_charge": 16288.19,
+      "total_shipping": 132098.96
+    },
+    "enrich_progress_after": {
+      "done": 0,
+      "fail": 0,
+      "ok": 0,
+      "running": false,
+      "total": 0,
+      "updated_at": "2026-08-19T09:15:54.954014+00:00"
+    },
+    "enrich_progress_before": {
+      "done": 0,
+      "fail": 0,
+      "ok": 0,
+      "running": false,
+      "total": 0,
+      "updated_at": "2026-08-19T09:15:01.884126+00:00"
+    },
+    "finance_keys": [
+      "period",
+      "date_basis",
+      "date_basis_label",
+      "partial_incomplete",
+      "data_quality",
+      "net_sales_source",
+      "net_sales_method",
+      "revenue",
+      "excluded_cash_movements",
+      "orders",
+      "payments",
+      "cogs",
+      "shipping",
+      "cod",
+      "shipping_reconciliation",
+      "financial_reconciliation",
+      "advertising",
+      "gateway_fees",
+      "cod_handling_fee",
+      "other_expenses",
+      "metrics",
+      "profitability",
+      "sources",
+      "warnings"
+    ],
+    "finance_shipping": {
+      "profitability": {
+        "advertising": 192006.89,
+        "cod_handling_fee": 29040.26,
+        "cogs": 9975.0,
+        "contribution_profit": -192489.11,
+        "excluded_from_profit": {
+          "inventory_purchase": 159150.0,
+          "meta_recharge": 295623.0,
+          "other": 320256.0,
+          "shiprocket_recharge": 1500.0
+        },
+        "forward_shipping": 115810.77,
+        "gateway_fees": 0,
+        "net_profit": -202884.11,
+        "net_profit_note": null,
+        "net_sales": 170632.0,
+        "net_sales_available": true,
+        "other_expenses": 10395.0,
+        "rto_shipping": 16288.19,
+        "waterfall": [
+          {
+            "amount": 170632.0,
+            "label": "Net Sales",
+            "type": "start"
+          },
+          {
+            "amount": -9975.0,
+            "label": "COGS",
+            "type": "cost"
+          },
+          {
+            "amount": -115810.77,
+            "label": "Forward Shipping",
+            "type": "cost"
+          },
+          {
+            "amount": -16288.19,
+            "label": "RTO Shipping",
+            "type": "cost"
+          },
+          {
+            "amount": -192006.89,
+            "label": "Advertising (Total Ad Cost)",
+            "type": "cost"
+          },
+          {
+            "amount": -29040.26,
+            "label": "COD Handling Fee",
+            "type": "cost"
+          },
+          {
+            "amount": 0,
+            "label": "Payment Gateway Fees",
+            "type": "cost"
+          },
+          {
+            "amount": -192489.11,
+            "label": "Contribution Profit",
+            "type": "subtotal"
+          },
+          {
+            "amount": -10395.0,
+            "label": "Other Operating Expenses",
+            "type": "cost"
+          },
+          {
+            "amount": -202884.11,
+            "label": "Net Profit",
+            "type": "total"
+          }
+        ]
+      },
+      "shipping": {
+        "available": true,
+        "cod_charges": {
+          "amount": 29040.26,
+          "note": "COD handling FEE charged by Shiprocket to the merchant \u2014 deducted ONCE in Contribution (NOT part of the shipping total; NOT the gross customer COD)."
+        },
+        "date_basis": "Shipment Date",
+        "definition": "Forward Shipping (\u03a3 forward_freight, all shipments) + RTO Shipping (\u03a3 rto_freight). No double counting. Shipment Date basis.",
+        "forward": {
+          "amount": 115810.77,
+          "date_basis": "Shipment Date",
+          "source": "Shiprocket /shipments (all shipments)"
+        },
+        "rto": {
+          "amount": 16288.19,
+          "source": "Shiprocket /shipments (all shipments)"
+        },
+        "total": 132098.96
+      },
+      "shipping_reconciliation": {
+        "cod_charges_excluded": 29040.26,
+        "date_basis": "Shipment Date",
+        "difference_unreconciled": 0.0,
+        "fields_used": {
+          "cod_charges": "shipments.cod_fee \u2190 Shiprocket /shipments charges.cod_charges (reported separately; NOT in shipping total or P&L)",
+          "date_basis": "Shipment Date",
+          "excluded": "Shiprocket wallet recharges / top-ups (they are cash movements in `expenses`, never shipping cost).",
+          "forward_shipping": "shipments.forward_freight \u2190 Shiprocket /shipments charges.charge_weight_amount (fallback applied_weight_amount)",
+          "rto_shipping": "shipments.rto_freight \u2190 Shiprocket /shipments charges.charged_weight_amount_rto",
+          "source": "Shiprocket /shipments (authoritative). ALL shipments in range, matched + unmatched."
+        },
+        "forward_shipping_cost": 115810.77,
+        "reconciled": true,
+        "relationship": "Total Shipping = Forward Shipping + RTO Shipping (COD is separate, not in the total).",
+        "rto_round_trip_cost": 40216.28,
+        "rto_shipments_included": 166,
+        "rto_shipping_cost": 16288.19,
+        "shipments_included": 957,
+        "shipments_matched": 373,
+        "shipments_missing_charges": 161,
+        "shipments_total": 957,
+        "shipments_unmatched": 584,
+        "shipments_with_forward": 796,
+        "shipments_with_rto_freight": 170,
+        "total_shipping_cost": 132098.96,
+        "warnings": [
+          {
+            "message": "161 of 957 shipments have no actual Shiprocket freight yet (e.g. new/unbilled). Shipping cost is PARTIAL for this period \u2014 not treated as \u20b90.",
+            "type": "shipping_partial"
+          }
+        ]
+      }
+    },
+    "login_status": 200,
+    "population": {
+      "cached": false,
+      "data_quality": {
+        "note": "0 shipped orders still have no retrievable value after BOTH Shopify and Shiprocket attempts \u2014 flagged, never excluded.",
+        "shipped_financial_value_unavailable": 0,
+        "shipped_orders": 781,
+        "shipped_sales_value_available": 733934.0,
+        "shipped_with_financial_value": 781
+      },
+      "population": {
+        "cancelled_before_dispatch": 145,
+        "delivered_orders": 524,
+        "rto_orders": 166,
+        "shipped_orders": 781,
+        "total_shipments": 957,
+        "unmatched_shipments": 17,
+        "unshipped_pending": 31
+      },
+      "reconciliation_identity": {
+        "formula": "Total Shipments = Shipped + Cancelled-before-dispatch + Unshipped/Pending + Other",
+        "reconciles": true
+      },
+      "sales": {
+        "cancelled_sales": 9937.0,
+        "delivered_sales": 488095.0,
+        "rto_sales": 150974.0,
+        "shipped_sales": 733934.0
+      },
+      "value_reconciliation": {
+        "duplicate_suppressed": 0,
+        "neither_source_available": 0,
+        "shipped_financial_value_unavailable": 0,
+        "shipped_sales_total": 733934.0,
+        "shipped_with_financial_value": 781,
+        "shiprocket_only": 8,
+        "shopify_only": 0,
+        "shopify_shiprocket_conflict": 0,
+        "shopify_shiprocket_reconciled": 773,
+        "total_shipped_shipments": 781,
+        "value_from_shiprocket": 11184.0,
+        "value_from_shopify": 0.0,
+        "value_reconciled_both": 722750.0
+      }
+    },
+    "population_status": 200,
+    "recon_summary": {
+      "available": true,
+      "funnel_len": 8,
+      "metrics": {
+        "realized_net_sales": 170632.0,
+        "shipped_sales": 311461.0,
+        "shopify_net_sales": 760906.0
+      },
+      "rule": "delivered"
+    },
+    "shipments": {
+      "count": 781,
+      "reconciliation_status_counts": {
+        "shiprocket_only": 8,
+        "shopify_shiprocket_reconciled": 773
+      },
+      "sample": [
+        {
+          "awb": "SF3158155632KR",
+          "bucket": "shipped",
+          "channel_order_id": "1049",
+          "cod_handling_fee": 49.0,
+          "courier": null,
+          "financial_value_available": true,
+          "forward_freight": 198.36,
+          "is_delivered": true,
+          "is_duplicate": false,
+          "is_rto": false,
+          "is_shipped": true,
+          "matched": true,
+          "order_date": null,
+          "original_status": "DELIVERED",
+          "reconciliation_status": "shopify_shiprocket_reconciled",
+          "rto_freight": 0.0,
+          "sales_value": 699.0,
+          "shipment_date": "2026-05-04T23:22:00",
+          "shipment_id": "1321786956",
+          "shipment_status": "Delivered",
+          "shiprocket_value": 699.0,
+          "shopify_match": true,
+          "shopify_value": 699.0,
+          "sr_order_id": "1325502035",
+          "value_source": "shopify_shiprocket_reconciled"
+        },
+        {
+          "awb": "19041914171542",
+          "bucket": "shipped",
+          "channel_order_id": "1050",
+          "cod_handling_fee": 50.0,
+          "courier": null,
+          "financial_value_available": true,
+          "forward_freight": 138.36,
+          "is_delivered": true,
+          "is_duplicate": false,
+          "is_rto": false,
+          "is_shipped": true,
+          "matched": true,
+          "order_date": null,
+          "original_status": "DELIVERED",
+          "reconciliation_status": "shopify_shiprocket_reconciled",
+          "rto_freight": 0.0,
+          "sales_value": 699.0,
+          "shipment_date": "2026-05-05T00:01:00",
+          "shipment_id": "1321832715",
+          "shipment_status": "Delivered",
+          "shiprocket_value": 699.0,
+          "shopify_match": true,
+          "shopify_value": 699.0,
+          "sr_order_id": "1325547832",
+          "value_source": "shopify_shiprocket_reconciled"
+        },
+        {
+          "awb": "369123302799",
+          "bucket": "shipped",
+          "channel_order_id": "1051",
+          "cod_handling_fee": 49.0,
+          "courier": null,
+          "financial_value_available": true,
+          "forward_freight": 136.36,
+          "is_delivered": false,
+          "is_duplicate": false,
+          "is_rto": true,
+          "is_shipped": true,
+          "matched": true,
+          "order_date": null,
+          "original_status": "RTO DELIVERED",
+          "reconciliation_status": "shopify_shiprocket_reconciled",
+          "rto_freight": 65.0,
+          "sales_value": 699.0,
+          "shipment_date": "2026-05-05T09:05:00",
+          "shipment_id": "1322062119",
+          "shipment_status": "RTO Received",
+          "shiprocket_value": 699.0,
+          "shopify_match": true,
+          "shopify_value": 699.0,
+          "sr_order_id": "1325777456",
+          "value_source": "shopify_shiprocket_reconciled"
+        }
+      ],
+      "value_source_counts": {
+        "shiprocket_only": 8,
+        "shopify_shiprocket_reconciled": 773
+      }
+    },
+    "shipments_status": 200
+  }
+}

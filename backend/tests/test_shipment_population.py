@@ -20,7 +20,7 @@ def test_unmatched_shipped_included_in_shipped_orders():
     assert r["population"]["shipped_orders"] == 1
     assert r["population"]["unmatched_shipments"] == 1
     assert r["data_quality"]["shipped_financial_value_unavailable"] == 1
-    assert r["rows"][0]["reconciliation_status"] == "financial_value_unavailable"
+    assert r["rows"][0]["reconciliation_status"] == "unavailable"
     assert r["rows"][0]["is_shipped"] is True
 
 
@@ -62,9 +62,38 @@ def test_matched_uses_order_value_when_shipment_missing():
     r = build_population(ships, order_by_srid, {}, SM)
     row = r["rows"][0]
     assert row["sales_value"] == 1200.0
-    assert row["reconciliation_status"] == "fully_matched"
-    assert row["channel_order_id"] == "1573"
+    assert row["value_source"] == "shiprocket_only"
     assert r["sales"]["shipped_sales"] == 1200.0
+
+
+def test_shopify_shiprocket_reconciled():
+    ships = [sh("S7", "Delivered", "R7", value=549.0)]      # Shiprocket total incl tax
+    ships[0]["sr_channel_order_id"] = "1001"
+    shopify = {"1001": {"order_number": 1001, "net_sales": 465.0}}   # within tolerance
+    r = build_population(ships, {}, {}, SM, shopify)
+    row = r["rows"][0]
+    assert row["value_source"] == "shopify_shiprocket_reconciled"
+    assert row["sales_value"] == 465.0                      # Shopify precedence
+    assert r["value_reconciliation"]["shopify_shiprocket_reconciled"] == 1
+
+
+def test_shopify_only_and_shiprocket_only():
+    ships = [sh("A", "Delivered", "RA"), sh("B", "In Transit", "RB", value=300.0)]
+    ships[0]["sr_channel_order_id"] = "2001"
+    shopify = {"2001": {"order_number": 2001, "net_sales": 700.0}}
+    r = build_population(ships, {}, {}, SM, shopify)
+    srcs = {row["shipment_id"]: row["value_source"] for row in r["rows"]}
+    assert srcs["A"] == "shopify_only" and srcs["B"] == "shiprocket_only"
+    assert r["sales"]["shipped_sales"] == 1000.0
+
+
+def test_no_double_count_same_order():
+    s1 = sh("D1", "Delivered", "R9", value=500.0); s1["sr_channel_order_id"] = "3001"
+    s2 = sh("D2", "In Transit", "R9b", value=500.0); s2["sr_channel_order_id"] = "3001"
+    shopify = {"3001": {"order_number": 3001, "net_sales": 500.0}}
+    r = build_population([s1, s2], {}, {}, SM, shopify)
+    assert r["sales"]["shipped_sales"] == 500.0            # counted once
+    assert r["value_reconciliation"]["duplicate_suppressed"] == 1
 
 
 def test_full_population_reconciles():

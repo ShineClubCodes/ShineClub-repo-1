@@ -64,45 +64,88 @@ def classify_shipment(status: str, smap: dict) -> dict:
             "bucket": bucket}
 
 
-def build_population(shipments: list, order_by_srid: dict, order_by_ext: dict, smap: dict) -> dict:
-    """PURE aggregation over the FULL shipment list → counts, sales and rows."""
-    agg = {k: {"orders": 0, "sales": 0.0, "value_unavailable": 0, "value_unknown": 0.0}
+def resolve_value(ship: dict, order_link: dict, shopify_by_num: dict):
+    """Reconcile a shipment's financial value from BOTH Shiprocket and Shopify.
+    Returns (value_used, shopify_value, shiprocket_value, channel_order_id, source)."""
+    coid = (ship.get("sr_channel_order_id") or (order_link or {}).get("external_order_id")
+            or ship.get("order_external_id"))
+    coid = str(coid) if coid not in (None, "") else None
+    # Shiprocket value: shipment order_value → enriched sr_order_total → linked order payment
+    sr_val = ship.get("order_value")
+    if sr_val is None:
+        sr_val = ship.get("sr_order_total")
+    if sr_val is None and order_link is not None:
+        sr_val = order_link.get("order_value") or order_link.get("payment")
+    sr_val = float(sr_val) if sr_val not in (None, "") else None
+    # Shopify value = order net_sales (excl tax/shipping) via channel_order_id
+    so = shopify_by_num.get(coid) if coid else None
+    sho_val = float(so["net_sales"]) if so and so.get("net_sales") is not None else None
+
+    if sho_val is not None and sr_val is not None:
+        tol = max(5.0, 0.25 * max(sho_val, 1))   # tax/shipping/discount tolerance
+        if abs(sho_val - sr_val) <= tol:
+            source = "shopify_shiprocket_reconciled"
+        else:
+            source = "conflict_shopify_used"
+        value_used = sho_val                      # Shopify precedence for Shipped Sales
+    elif sho_val is not None:
+        source, value_used = "shopify_only", sho_val
+    elif sr_val is not None:
+        source, value_used = "shiprocket_only", sr_val
+    else:
+        source, value_used = "unavailable", None
+    return value_used, sho_val, sr_val, coid, source
+
+
+def build_population(shipments: list, order_by_srid: dict, order_by_ext: dict, smap: dict,
+                     shopify_by_num: dict = None) -> dict:
+    """PURE aggregation over the FULL shipment list → counts, sales, reconciliation, rows.
+    Financial value is reconciled from BOTH Shopify and Shiprocket; each order counted ONCE."""
+    shopify_by_num = shopify_by_num or {}
+    agg = {k: {"orders": 0, "sales": 0.0, "value_unavailable": 0}
            for k in ("total", "shipped", "delivered", "rto", "cancelled_before_dispatch",
                      "pending_unshipped", "other_unshipped")}
     unmatched = 0
+    src_counts = {k: 0 for k in ("shopify_only", "shiprocket_only", "shopify_shiprocket_reconciled",
+                                 "conflict_shopify_used", "unavailable", "duplicate_suppressed")}
+    src_totals = {"shopify": 0.0, "shiprocket": 0.0, "reconciled": 0.0}
     shipped_value_available = shipped_value_unavailable = 0
-    shipped_sales_available = shipped_sales_unknown = 0.0
+    shipped_sales = 0.0
+    seen_order_keys = set()
     rows = []
 
     for sh in shipments:
         srid = str(sh.get("sr_order_id") or "")
         ext = str(sh.get("order_external_id") or "")
         o = order_by_srid.get(srid) or order_by_ext.get(ext)
-        channel_order_id = (o or {}).get("external_order_id") or sh.get("order_external_id")
-        # commercial value: shipment.order_value → linked order.order_value
-        value = sh.get("order_value")
-        if value is None and o is not None:
-            value = o.get("order_value")
-        fin_available = value is not None
-        matched = o is not None
+        value_used, sho_val, sr_val, coid, source = resolve_value(sh, o, shopify_by_num)
+        matched = (o is not None) or (coid is not None and coid in shopify_by_num)
         if not matched:
             unmatched += 1
-
         cls = classify_shipment(sh.get("normalized_status"), smap)
+
+        # dedup: count each real order value once (across multiple shipments of same order)
+        order_key = coid or (f"sr:{srid}" if srid else None)
+        is_duplicate = False
+        if cls["is_shipped"] and value_used is not None and order_key is not None:
+            if order_key in seen_order_keys:
+                is_duplicate = True
+            else:
+                seen_order_keys.add(order_key)
+
+        eff_value = None if is_duplicate else value_used   # value contributing to sales
+        recon_status = "duplicate_suppressed" if is_duplicate else source
 
         def add(bucket):
             agg[bucket]["orders"] += 1
-            if fin_available:
-                agg[bucket]["sales"] += float(value)
-            else:
+            if eff_value is not None:
+                agg[bucket]["sales"] += eff_value
+            elif value_used is None:
                 agg[bucket]["value_unavailable"] += 1
 
         agg["total"]["orders"] += 1
-        if fin_available:
-            agg["total"]["sales"] += float(value)
-        else:
-            agg["total"]["value_unavailable"] += 1
-
+        if eff_value is not None:
+            agg["total"]["sales"] += eff_value
         add(cls["bucket"])
         if cls["is_delivered"]:
             add("delivered")
@@ -110,28 +153,32 @@ def build_population(shipments: list, order_by_srid: dict, order_by_ext: dict, s
             add("rto")
 
         if cls["is_shipped"]:
-            if fin_available:
-                shipped_value_available += 1
-                shipped_sales_available += float(value)
-            else:
+            src_counts[recon_status if recon_status in src_counts else "unavailable"] += 1
+            if is_duplicate:
+                pass
+            elif value_used is None:
                 shipped_value_unavailable += 1
-
-        if not fin_available:
-            recon_status = "financial_value_unavailable"
-        elif matched:
-            recon_status = "fully_matched"
-        else:
-            recon_status = "shiprocket_only"
+            else:
+                shipped_value_available += 1
+                shipped_sales += value_used
+                if source == "shopify_only":
+                    src_totals["shopify"] += value_used
+                elif source == "shiprocket_only":
+                    src_totals["shiprocket"] += value_used
+                else:
+                    src_totals["reconciled"] += value_used
 
         rows.append({
             "shipment_id": sh.get("shipment_id"), "sr_order_id": sh.get("sr_order_id"),
-            "channel_order_id": channel_order_id, "awb": sh.get("awb_number"),
+            "channel_order_id": coid, "awb": sh.get("awb_number"),
             "shipment_status": sh.get("normalized_status"), "original_status": sh.get("original_status"),
             "order_date": (o or {}).get("order_date"), "shipment_date": sh.get("shipment_date"),
-            "sales_value": round(float(value), 2) if fin_available else None,
-            "financial_value_available": fin_available,
-            "shopify_match": bool(channel_order_id),
-            "matched": matched,
+            "sales_value": round(value_used, 2) if value_used is not None else None,
+            "shopify_value": round(sho_val, 2) if sho_val is not None else None,
+            "shiprocket_value": round(sr_val, 2) if sr_val is not None else None,
+            "value_source": source, "financial_value_available": value_used is not None,
+            "shopify_match": bool(coid and coid in shopify_by_num),
+            "matched": matched, "is_duplicate": is_duplicate,
             "is_shipped": cls["is_shipped"], "is_delivered": cls["is_delivered"], "is_rto": cls["is_rto"],
             "bucket": cls["bucket"], "reconciliation_status": recon_status,
             "forward_freight": sh.get("forward_freight"), "rto_freight": sh.get("rto_freight"),
@@ -143,7 +190,6 @@ def build_population(shipments: list, order_by_srid: dict, order_by_ext: dict, s
                 "value_unavailable_orders": d["value_unavailable"]}
 
     counts = {k: _clean(v) for k, v in agg.items()}
-    # reconciliation identity: total = shipped + cancelled + pending + other_unshipped
     reconciles = (counts["total"]["orders"] ==
                   counts["shipped"]["orders"] + counts["cancelled_before_dispatch"]["orders"]
                   + counts["pending_unshipped"]["orders"] + counts["other_unshipped"]["orders"])
@@ -161,19 +207,33 @@ def build_population(shipments: list, order_by_srid: dict, order_by_ext: dict, s
             "unmatched_shipments": unmatched,
         },
         "sales": {
-            "shipped_sales": round(shipped_sales_available, 2),
+            "shipped_sales": round(shipped_sales, 2),
             "delivered_sales": counts["delivered"]["sales"],
             "rto_sales": counts["rto"]["sales"],
             "cancelled_sales": counts["cancelled_before_dispatch"]["sales"],
+        },
+        "value_reconciliation": {
+            "total_shipped_shipments": counts["shipped"]["orders"],
+            "shopify_only": src_counts["shopify_only"],
+            "shiprocket_only": src_counts["shiprocket_only"],
+            "shopify_shiprocket_reconciled": src_counts["shopify_shiprocket_reconciled"],
+            "shopify_shiprocket_conflict": src_counts["conflict_shopify_used"],
+            "duplicate_suppressed": src_counts["duplicate_suppressed"],
+            "neither_source_available": src_counts["unavailable"],
+            "shipped_with_financial_value": shipped_value_available,
+            "shipped_financial_value_unavailable": shipped_value_unavailable,
+            "shipped_sales_total": round(shipped_sales, 2),
+            "value_from_shopify": round(src_totals["shopify"], 2),
+            "value_from_shiprocket": round(src_totals["shiprocket"], 2),
+            "value_reconciled_both": round(src_totals["reconciled"], 2),
         },
         "data_quality": {
             "shipped_orders": counts["shipped"]["orders"],
             "shipped_with_financial_value": shipped_value_available,
             "shipped_financial_value_unavailable": shipped_value_unavailable,
-            "shipped_sales_value_available": round(shipped_sales_available, 2),
-            "note": ("%d shipped orders have no retrievable commercial value (unmatched Shiprocket "
-                     "shipments) — counted in Shipped Orders but flagged 'Shipped — Financial Value "
-                     "Unavailable', NOT silently excluded." % shipped_value_unavailable),
+            "shipped_sales_value_available": round(shipped_sales, 2),
+            "note": ("%d shipped orders still have no retrievable value after BOTH Shopify and "
+                     "Shiprocket attempts — flagged, never excluded." % shipped_value_unavailable),
         },
         "reconciliation_identity": {
             "reconciles": reconciles,
@@ -200,11 +260,19 @@ async def compute_population(start_iso: str, end_iso: str, force: bool = False):
         {"raw_payload": 0}).to_list(300000)
     orders = await db.orders.find({"source_system": "shiprocket"}, {"raw_payload": 0}).to_list(300000)
     order_by_srid = {str(o.get("shiprocket_order_id") or o.get("sr_order_id") or ""): o for o in orders}
-    # db.orders external_order_id links to shipment.order_external_id AND shipment.sr_order_id in this data
     for o in orders:
         order_by_srid.setdefault(str(o.get("external_order_id") or ""), o)
     order_by_ext = {str(o.get("external_order_id") or ""): o for o in orders}
-    built = build_population(shipments, order_by_srid, order_by_ext, smap)
+    # Shopify order-level values (net_sales) keyed by order_number, for cross-platform reconciliation
+    shopify_by_num = {}
+    try:
+        from shopify_integration import fetch_orders
+        so = await fetch_orders(start_iso, end_iso)
+        if so:
+            shopify_by_num = {str(o.get("order_number")): o for o in so}
+    except Exception:
+        shopify_by_num = {}
+    built = build_population(shipments, order_by_srid, order_by_ext, smap, shopify_by_num)
     computed_at = datetime.now(timezone.utc).isoformat()
     await db.reconciliation_cache.update_one({"_id": key},
         {"$set": {"_id": key, "data": built, "computed_at": computed_at}}, upsert=True)
@@ -219,6 +287,75 @@ def _range(start, end):
 @population_router.get("/status-map")
 async def read_status_map(user=Depends(get_current_user)):
     return {"map": await get_status_map(), "default": DEFAULT_STATUS_MAP}
+
+
+import asyncio
+
+
+async def enrich_values(limit: int = None, only_missing: bool = True):
+    """Fetch each shipment's Shiprocket order (/orders/show/{sr_order_id}) → channel_order_id +
+    order total, persisted so Shopify + Shiprocket value reconciliation can run. Idempotent."""
+    from shiprocket_integration import _get_config, _sr
+    cfg = await _get_config()
+    if not cfg:
+        return {"error": "Shiprocket not connected"}
+    q = {"source_system": "shiprocket"}
+    if only_missing:
+        q["sr_channel_order_id"] = {"$exists": False}
+    ships = await db.shipments.find(q, {"raw_payload": 0}).to_list(300000)
+    if limit:
+        ships = ships[:limit]
+    total = len(ships)
+    ok = fail = 0
+    await db.reconciliation_settings.update_one({"_id": "enrich_progress"},
+        {"$set": {"running": True, "total": total, "done": 0, "ok": 0, "fail": 0, "updated_at": now_iso()}}, upsert=True)
+
+    async def one(sh):
+        nonlocal ok, fail
+        try:
+            r = await _sr(cfg, "GET", f"/orders/show/{sh.get('sr_order_id')}")
+            d = r.json() if hasattr(r, "json") else r
+            data = d.get("data") if isinstance(d, dict) else None
+            if not isinstance(data, dict):
+                raise ValueError("no data")
+            coid = data.get("channel_order_id")
+            total_v = data.get("net_total") or data.get("total")
+            upd = {"sr_channel_order_id": str(coid) if coid not in (None, "") else None,
+                   "sr_order_total": float(total_v) if total_v not in (None, "") else None,
+                   "value_enriched_at": now_iso()}
+            if sh.get("order_value") is None and upd["sr_order_total"] is not None:
+                upd["order_value"] = upd["sr_order_total"]
+            await db.shipments.update_one({"_id": sh["_id"]}, {"$set": upd})
+            ok += 1
+        except Exception:
+            await db.shipments.update_one({"_id": sh["_id"]}, {"$set": {"value_enrich_failed": True, "sr_channel_order_id": None}})
+            fail += 1
+
+    for i in range(0, total, 15):
+        await asyncio.gather(*[one(s) for s in ships[i:i + 15]])
+        await db.reconciliation_settings.update_one({"_id": "enrich_progress"},
+            {"$set": {"done": min(i + 15, total), "ok": ok, "fail": fail, "updated_at": now_iso()}})
+    await db.reconciliation_settings.update_one({"_id": "enrich_progress"},
+        {"$set": {"running": False, "done": total, "ok": ok, "fail": fail, "updated_at": now_iso()}})
+    await db.reconciliation_cache.delete_many({"_id": {"$regex": "^pop\\|"}})
+    return {"total": total, "enriched": ok, "failed": fail}
+
+
+@population_router.post("/enrich")
+async def enrich_endpoint(background: bool = True, user=Depends(get_current_user)):
+    prog = await db.reconciliation_settings.find_one({"_id": "enrich_progress"})
+    if prog and prog.get("running"):
+        return {"status": "already_running", **{k: prog.get(k) for k in ("total", "done", "ok", "fail")}}
+    if background:
+        asyncio.create_task(enrich_values())
+        return {"status": "started"}
+    return await enrich_values()
+
+
+@population_router.get("/enrich/progress")
+async def enrich_progress(user=Depends(get_current_user)):
+    p = await db.reconciliation_settings.find_one({"_id": "enrich_progress"}, {"_id": 0})
+    return p or {"running": False, "total": 0, "done": 0}
 
 
 @population_router.post("/status-map")

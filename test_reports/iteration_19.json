@@ -1,0 +1,49 @@
+{
+  "verdict": "fixed",
+  "user_reported_bug": "Current system still has approximately 471 shipped shipments marked 'Shipped — Financial Value Unavailable'. This is NOT acceptable. For EVERY shipment classified as SHIPPED by Shiprocket, the system must attempt to obtain its actual financial/order value using BOTH Shopify AND Shiprocket (complementary sources, alternative identifiers, precedence + reconciliation, dedup, no fabrication). Only mark a shipment 'Financial Value Unavailable' after BOTH sources genuinely fail. Report reconciliation statistics (Shopify only / Shiprocket only / reconciled / conflict / neither / duplicates) and remaining exceptions. Must NOT break the verified shipping calc (Forward ≈ ₹1,15,363, RTO ≈ ₹16,061, Total ≈ ₹1,31,424, diff ₹0), COD handling fee (₹28,905 separate, once), COGS, Meta, or reintroduce the old 373-order limitation or the old ₹2,62,308 operating-expense figure.",
+  "summary": "No relevant testing skill found. Focused API, pytest, and UI verification show the primary 471-unavailable shipped shipment bug is fixed: population summary returns 957 total shipments, 781 shipped, 781/781 shipped with financial value, 0 unavailable/neither, 773 Shopify+Shiprocket reconciled, 8 Shiprocket-only, and shipped sales ₹733,934. Regression checks passed for full population, RTO-in-shipped, shipping/COD, finance/recon summary, and frontend reconciliation table. Minor non-primary issue: /api/recon/population/enrich/progress reports the last only-missing enrichment run as total=0 (previously observed 145), not the requested historical ~957 total, although POST /enrich is accepted and financial values are complete.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "GET /api/recon/population/enrich/progress",
+        "issue": "Progress endpoint returned running=false, done=0, total=0 after re-run (previously done=145,total=145), not the requested completed ~957 total. This did not affect the fixed shipped financial values: 781/781 shipped have values and unavailable is 0."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/test_reports/bug_verification_19_api.py",
+    "/app/test_reports/bug_verification_19_api_results.json",
+    "/app/test_reports/bug_verification_19_ui_script.py",
+    "/app/test_reports/bug_verification_19.json",
+    "/app/test_reports/iteration_19.json"
+  ],
+  "action_items": [
+    "Optional: adjust /recon/population/enrich/progress to preserve/report the last full enrichment total (~957) instead of overwriting progress with only_missing re-runs of 0."
+  ],
+  "critical_code_review_comments": [
+    "Reviewed /app/backend/shipment_population.py and /app/frontend/src/pages/Reconciliation.jsx. Financial value resolution uses Shopify net_sales by channel_order_id plus Shiprocket order_value/sr_order_total/order link fallback, Shopify precedence, source labels, and shipped-order dedup via seen_order_keys. Runtime API evidence confirms no shipped rows remain unavailable.",
+    "No MOCKED APIs were used. Shopify/Shiprocket-backed live data was tested through authenticated preview endpoints."
+  ],
+  "updated_files": [
+    "/app/test_reports/bug_verification_19_api.py",
+    "/app/test_reports/bug_verification_19_api_results.json",
+    "/app/test_reports/bug_verification_19_ui_script.py",
+    "/app/test_reports/bug_verification_19.json",
+    "/app/test_reports/iteration_19.json"
+  ],
+  "success_rate": {
+    "backend": "97% (primary bug/regressions pass; only enrichment progress total display failed)",
+    "frontend": "100% for tested affected flow"
+  },
+  "seed_data_creation": "None. Used existing live Shopify/Shiprocket-connected preview data and authenticated admin credentials from /app/memory/test_credentials.md.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Skill lookup was mandatory and returned no relevant testing skill. API evidence: /recon/population/summary start=2024-01-01 end=2026-12-31 => total_shipments=957, shipped_orders=781, delivered=524, rto=166, cancelled=145, pending=31, unmatched=17, shipped_with_financial_value=781/781, shipped_financial_value_unavailable=0, neither_source_available=0, shopify_shiprocket_reconciled=773, shiprocket_only=8, shipped_sales=733934. /recon/population/shipments?bucket=shipped => count=781 and no rows with unavailable/null sales_value. Pytest command passed 65/65. UI login + reconciliation flow passed after waiting for shipment rows; no console/page errors after authenticated navigation.",
+  "rca_of_the_issue": "The original unavailable count was resolved by enriching Shiprocket shipments with sr_channel_order_id/sr_order_total and reconciling against Shopify net_sales while retaining Shiprocket as the authoritative shipped population. The remaining minor progress issue appears to be endpoint state being overwritten by only_missing enrichment re-runs rather than preserving the original full-run total."
+}

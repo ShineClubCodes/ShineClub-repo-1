@@ -42,6 +42,7 @@ export default function Reconciliation() {
   const { data, isLoading } = useQuery({ queryKey: ["recon-summary", start, end], queryFn: async () => (await api.get("/recon/summary", { params: { start, end } })).data });
   const { data: orders } = useQuery({ queryKey: ["recon-orders", start, end, statusFilter], queryFn: async () => (await api.get("/recon/orders", { params: { start, end, status: statusFilter || undefined } })).data, enabled: !!statusFilter });
   const setRule = useMutation({ mutationFn: async (rule) => (await api.post("/recon/settings", { realized_rule: rule })).data, onSuccess: () => { toast.success("Realized-sale rule updated"); qc.invalidateQueries({ queryKey: ["recon-settings"] }); qc.invalidateQueries({ queryKey: ["recon-summary"] }); qc.invalidateQueries({ queryKey: ["recon-orders"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
+  const enrich = useMutation({ mutationFn: async () => (await api.post("/recon/population/enrich?background=true")).data, onSuccess: () => toast.success("Value enrichment started — refresh in ~1 min") });
 
   const m = data?.metrics || {};
   const diff = data?.difference_explained || {};
@@ -78,8 +79,19 @@ export default function Reconciliation() {
             <Metric l="RTO Sales" v={inr(pop.sales.rto_sales)} testid="pop-rto-sales" />
             <Metric l="Cancelled Sales" v={inr(pop.sales.cancelled_sales)} testid="pop-cancelled-sales" />
           </div>
-          <div className="mt-3 rounded bg-amber-400/[0.06] border border-amber-400/15 px-3 py-2" data-testid="pop-data-quality">
-            <p className="text-xs text-amber-200">Data Quality — {pop.data_quality.shipped_with_financial_value} of {pop.data_quality.shipped_orders} shipped orders have commercial value (₹{Number(pop.data_quality.shipped_sales_value_available).toLocaleString("en-IN")}); <b>{pop.data_quality.shipped_financial_value_unavailable}</b> are <b>"Shipped — Financial Value Unavailable"</b> (unmatched Shiprocket shipments) — counted, never excluded.</p>
+          <div className="mt-3 rounded bg-amber-400/[0.06] border border-amber-400/15 px-3 py-3" data-testid="pop-data-quality">
+            <div className="flex items-center gap-2 mb-2">
+              <p className="text-xs font-medium text-amber-200">Financial Value Reconciliation (both Shopify + Shiprocket)</p>
+              <Button size="sm" variant="outline" onClick={() => enrich.mutate()} disabled={enrich.isPending} className="h-7 ml-auto border-amber-400/30 text-amber-200" data-testid="pop-enrich-btn">Re-run enrichment</Button>
+            </div>
+            {pop.value_reconciliation && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-center">
+                {[["Shopify+SR reconciled", pop.value_reconciliation.shopify_shiprocket_reconciled], ["Shopify only", pop.value_reconciliation.shopify_only], ["Shiprocket only", pop.value_reconciliation.shiprocket_only], ["Conflict", pop.value_reconciliation.shopify_shiprocket_conflict], ["Duplicate suppressed", pop.value_reconciliation.duplicate_suppressed], ["Neither (unavailable)", pop.value_reconciliation.neither_source_available], ["Shipped w/ value", `${pop.value_reconciliation.shipped_with_financial_value}/${pop.value_reconciliation.total_shipped_shipments}`]].map(([l, v]) => (
+                  <div key={l} className="rounded bg-black/20 px-2 py-1.5"><p className="text-[9px] uppercase tracking-wide text-slate-400">{l}</p><p className="text-sm tabular-nums text-slate-100">{v}</p></div>
+                ))}
+              </div>
+            )}
+            <p className="text-[11px] text-amber-200/80 mt-2">{pop.data_quality.shipped_financial_value_unavailable === 0 ? "✓ All shipped orders have a reconciled financial value." : `${pop.data_quality.shipped_financial_value_unavailable} shipped orders still lack value after both sources — see list.`} Value used: Shopify net (precedence) ₹{Number(pop.value_reconciliation?.value_reconciled_both||0).toLocaleString("en-IN")} reconciled + ₹{Number(pop.value_reconciliation?.value_from_shiprocket||0).toLocaleString("en-IN")} Shiprocket-only.</p>
           </div>
           <p className="text-[11px] text-slate-500 mt-2">{pop.reconciliation_identity?.formula} · {pop.reconciliation_identity?.reconciles ? "✓ reconciles" : "⚠ does not reconcile"}</p>
 
@@ -88,7 +100,7 @@ export default function Reconciliation() {
               <div className="p-3 border-b border-white/5 flex items-center gap-2 text-sm text-slate-200">Shipments · <b className="text-amber-300">{shipBucket}</b> · {shipRows?.count ?? 0}
                 <Button size="sm" variant="outline" onClick={() => setShipBucket("")} className="h-7 border-white/10 text-slate-400 ml-auto">Clear</Button></div>
               <div className="overflow-x-auto max-h-[440px]"><Table>
-                <TableHeader className="sticky top-0 bg-[#141821]"><TableRow className="border-white/5 hover:bg-transparent">{["Shipment ID", "SR Order ID", "Channel Order ID", "AWB", "Status", "Order Date", "Shipment Date", "Sales Value", "Shopify Match", "Fin. Value", "Reconciliation"].map((h) => <TableHead key={h} className="text-slate-400 text-xs whitespace-nowrap">{h}</TableHead>)}</TableRow></TableHeader>
+                <TableHeader className="sticky top-0 bg-[#141821]"><TableRow className="border-white/5 hover:bg-transparent">{["Shipment ID", "SR Order ID", "Channel Order ID", "AWB", "Status", "Shipment Date", "Value Used", "Shopify ₹", "Shiprocket ₹", "Source"].map((h) => <TableHead key={h} className="text-slate-400 text-xs whitespace-nowrap">{h}</TableHead>)}</TableRow></TableHeader>
                 <TableBody>
                   {(shipRows?.rows || []).map((x, i) => (
                     <TableRow key={i} className="border-white/5 text-xs">
@@ -97,12 +109,11 @@ export default function Reconciliation() {
                       <TableCell className="text-slate-400">{x.channel_order_id || "—"}</TableCell>
                       <TableCell className="text-slate-400">{x.awb || "—"}</TableCell>
                       <TableCell className="text-slate-300">{x.shipment_status}</TableCell>
-                      <TableCell className="text-slate-500">{x.order_date || "—"}</TableCell>
                       <TableCell className="text-slate-500">{(x.shipment_date || "").slice(0, 10)}</TableCell>
                       <TableCell className="tabular-nums">{x.sales_value == null ? <span className="text-amber-400 italic">unavailable</span> : inr(x.sales_value)}</TableCell>
-                      <TableCell>{x.shopify_match ? <span className="text-emerald-400">yes</span> : <span className="text-slate-500">no</span>}</TableCell>
-                      <TableCell>{x.financial_value_available ? "yes" : <span className="text-amber-400">no</span>}</TableCell>
-                      <TableCell><Badge variant="outline" className="bg-slate-500/15 text-slate-300 border-slate-500/25 text-[10px]">{x.reconciliation_status}</Badge></TableCell>
+                      <TableCell className="tabular-nums text-slate-400">{x.shopify_value == null ? "—" : inr(x.shopify_value)}</TableCell>
+                      <TableCell className="tabular-nums text-slate-400">{x.shiprocket_value == null ? "—" : inr(x.shiprocket_value)}</TableCell>
+                      <TableCell><Badge variant="outline" className="bg-slate-500/15 text-slate-300 border-slate-500/25 text-[10px]">{x.value_source}</Badge></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
