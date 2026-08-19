@@ -665,6 +665,16 @@ async def _run_sync(incremental: bool):
     ship_n = ch_stats.get("shipments_processed", 0)
     matched_n = ch_stats.get("shipments_matched", 0)
     total_orders_db = await db.orders.count_documents({"source_system": "shiprocket"})
+    # AUTO-ENRICH & INVALIDATE: reconcile shipment financial values (Shiprocket+Shopify) and
+    # rebuild the authoritative reconciled caches so every dashboard reflects fresh data.
+    if status_val in ("success", "partial"):
+        try:
+            from shipment_population import enrich_values
+            await enrich_values(only_missing=True)          # only new/unenriched shipments
+            await db.reconciliation_cache.delete_many({})   # bust population + realized caches
+            await db.shopify_ns_cache.delete_many({})
+        except Exception as _e:
+            logger.warning(f"post-sync enrichment skipped: {_e}")
     # per-component status flags for the UI
     components = {"orders": orders_ok, "shipments": shipments_ok, "billing": billing_ok, "tracking": tracking_ok}
     failed_components = [k for k, ok in components.items() if not ok]

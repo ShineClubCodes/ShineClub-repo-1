@@ -226,7 +226,7 @@ export default function FinancialDashboard() {
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" data-testid="fin-kpi-grid">
             <KPI l="Gross Order Value" v={inr(rev.gross_order_value?.amount)} sub="Shiprocket · order date" testid="fin-gross" />
-            <KPI l="Net Sales — Shopify" v={rev.net_sales?.available ? inr(rev.net_sales?.amount) : <span className="text-red-300 italic text-sm">Net Sales unavailable</span>} sub={rev.net_sales?.available ? `Shopify · ${rev.net_sales?.method === "live_shopify_api" ? "live API" : "manual entry"} · order-created date` : (rev.net_sales?.error || "connect Shopify")} testid="fin-netsales" />
+            <KPI l="Net Sales — Shipped" v={rev.net_sales?.available ? inr(rev.net_sales?.amount) : <span className="text-red-300 italic text-sm">Shipped Sales unavailable</span>} sub={rev.net_sales?.available ? `Reconciled shipment population${rev.net_sales?.shipped_orders ? ` · ${rev.net_sales.shipped_orders} shipped` : ""}` : (rev.net_sales?.error || "sync Shiprocket")} testid="fin-netsales" />
             <KPI l="Customer Payments Received" v={inr(pay.received?.amount)} sub="Shiprocket · not revenue" testid="fin-recv" />
             <KPI l="Customer Payments Pending" v={inr(pay.pending?.amount)} testid="fin-pending" />
             <KPI l="Orders" v={o.count} testid="fin-orders" />

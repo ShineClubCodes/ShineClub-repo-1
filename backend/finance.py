@@ -17,6 +17,7 @@ from auth import get_current_user
 from shiprocket_integration import RTO_STATUSES
 from shopify_integration import get_net_sales
 from reconciliation import get_realized_net_sales
+from shipment_population import get_shipped_sales
 from shipping import compute_shipping
 from shipping import DATE_LABEL
 
@@ -314,32 +315,30 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     gross = round(sum(o.get("payment") or 0 for o in orders), 2)
     sr_net_sales = round(sum((o.get("net_revenue") if s["deduct_discounts"] else o.get("payment")) or 0 for o in orders), 2)
     # NET SALES: Shopify authoritative ONLY — hard-blocked, NO Shiprocket fallback under any setting.
-    # REVENUE BASIS = ORDER-LEVEL REALIZED NET SALES (Shopify↔Shiprocket reconciliation).
-    # Priority: (1) reconciliation Realized Net Sales → (2) manual Shopify entry → (3) unavailable.
-    # NEVER a Shiprocket fallback.
-    net_sales_source = "shopify_realized"
-    recon_rev = await get_realized_net_sales(st.isoformat(), e.isoformat())
+    # REVENUE BASIS = AUTHORITATIVE SHIPPED SALES (reconciled Shopify+Shiprocket shipment population).
+    # Single source of truth (shipment_population.get_shipped_sales). Shipped = actually dispatched
+    # (incl RTO), cancelled-before-dispatch excluded, financial value reconciled from both sources.
+    net_sales_source = "shipped_sales_reconciled"
+    shipped = await get_shipped_sales(st.isoformat(), e.isoformat())
+    recon_rev = await get_realized_net_sales(st.isoformat(), e.isoformat())  # secondary reference
     shopify_ns_manual = s.get("shopify_net_sales")
-    if recon_rev.get("available"):
-        net_sales = round(float(recon_rev["realized_net_sales"]), 2)
+    if shipped.get("available"):
+        net_sales = round(float(shipped["shipped_sales"]), 2)
         net_sales_available = True
-        net_sales_method = "order_level_realized"
+        net_sales_method = "shipped_sales_reconciled"
     elif shopify_ns_manual is not None:
         net_sales = round(float(shopify_ns_manual), 2)
         net_sales_available = True
         net_sales_method = "manual_entry"
         warnings.append({"type": "shopify_net_sales_manual",
-                         "message": "Net Sales is a MANUAL Shopify entry (Shopify order-level reconciliation unavailable). "
-                                    "Connect Shopify for automatic order-level Realized Net Sales."})
+                         "message": "Net Sales is a MANUAL entry (shipment reconciliation unavailable)."})
     else:
         net_sales = None
         net_sales_available = False
-        net_sales_method = recon_rev.get("method", "unavailable")
-        reason = recon_rev.get("reason") or "Shopify not connected."
-        warnings.append({"type": "shopify_net_sales_unavailable",
-                         "message": "Realized Net Sales unavailable — %s No Shiprocket fallback; Contribution & Net Profit are N/A. "
-                                    "Shiprocket order value (₹%s) is shown only as an operational proxy."
-                                    % (reason, sr_net_sales)})
+        net_sales_method = "unavailable"
+        warnings.append({"type": "shipped_sales_unavailable",
+                         "message": "Shipped Sales unavailable — no shipped shipments/financial values for this period. "
+                                    "Contribution & Net Profit are N/A. Shiprocket order value (₹%s) shown as a proxy." % sr_net_sales})
     ns_for_calc = net_sales if net_sales is not None else 0.0
     deductions = round(gross - sr_net_sales, 2)
 
@@ -484,20 +483,20 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
             "gross_order_value": {"amount": gross, "source": "Shiprocket (operational proxy)", "date_basis": DATE_LABELS[basis],
                                   "definition": "Σ Shiprocket order total — NOT Net Sales"},
             "net_sales": {"amount": net_sales, "available": net_sales_available,
-                          "source": "Shopify (order-level Realized)",
+                          "source": "Shipped Sales (reconciled Shopify+Shiprocket)",
                           "method": net_sales_method,
-                          "label": "Realized Net Sales — Shopify↔Shiprocket",
-                          "date_basis": "Shopify order-created date; realized per rule",
+                          "label": "Shipped Sales — reconciled shipment population",
+                          "date_basis": "Shipment Date (shipped population)",
                           "period": {"start": st.isoformat(), "end": e.isoformat()},
-                          "realized_rule": recon_rev.get("rule"),
-                          "realized_rule_label": recon_rev.get("rule_label"),
+                          "shipped_orders": shipped.get("shipped_orders"),
+                          "value_reconciliation": shipped.get("value_reconciliation"),
+                          "realized_net_sales": recon_rev.get("realized_net_sales"),
                           "shopify_net_sales": recon_rev.get("shopify_net_sales"),
-                          "shipped_sales": recon_rev.get("shipped_sales"),
-                          "difference_explained": recon_rev.get("difference_explained"),
-                          "error": None if net_sales_available else (recon_rev.get("reason") or "Shopify not connected."),
-                          "unavailable_message": None if net_sales_available else "Realized Net Sales unavailable",
+                          "realized_rule": recon_rev.get("rule"),
+                          "error": None if net_sales_available else "Shipped Sales unavailable",
+                          "unavailable_message": None if net_sales_available else "Shipped Sales unavailable",
                           "shiprocket_proxy": sr_net_sales,
-                          "definition": "Realized Net Sales = Σ Shopify order net_sales (Gross − Discounts − Returns) for orders passing the realized-sale rule. Revenue basis for profit."},
+                          "definition": "Shipped Sales = Σ reconciled financial value of shipped shipments (incl RTO, excl cancelled-before-dispatch); each order counted once. Revenue basis for profit."},
             "deductions": {"amount": deductions, "definition": "Shiprocket discounts (proxy)"},
         },
         "excluded_cash_movements": excluded_cash,

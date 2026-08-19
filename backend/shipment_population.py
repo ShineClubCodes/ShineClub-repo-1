@@ -279,6 +279,21 @@ async def compute_population(start_iso: str, end_iso: str, force: bool = False):
     return {**built, "cached": False, "period": {"start": start_iso, "end": end_iso}}
 
 
+async def get_shipped_sales(start_iso: str, end_iso: str):
+    """AUTHORITATIVE Shipped Sales for the profitability engine = reconciled financial value of
+    the SHIPPED shipment population (Shopify+Shiprocket). Single source of truth."""
+    r = await compute_population(start_iso, end_iso)
+    pop, sales, vr = r["population"], r["sales"], r["value_reconciliation"]
+    return {
+        "available": pop["shipped_orders"] > 0,
+        "shipped_sales": sales["shipped_sales"],
+        "shipped_orders": pop["shipped_orders"],
+        "delivered_sales": sales["delivered_sales"], "rto_sales": sales["rto_sales"],
+        "value_reconciliation": vr, "population": pop,
+        "method": "shipped_sales_reconciled",
+    }
+
+
 def _range(start, end):
     t = date.today()
     return (start or "2024-01-01"), (end or t.isoformat())
