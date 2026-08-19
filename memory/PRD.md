@@ -326,3 +326,9 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - REGRESSION intact: shipment cost/RTO cost, shipment population (957/781), Shipped Sales, shipping (diff 0), COD handling fee, Meta base spend, Other Operating Expenses ₹35,428 — all unchanged.
 - Tested: testing_agent iteration_26.json — backend 11/11 (100%), frontend 100%, zero issues + tests/test_cogs_engine.py 4/4 pure unit tests. (Reset the tester's placeholder GlideWash COGS back to Missing for the user to enter the real value.)
 
+
+## Phase 22b — Durable product merge + Twisted Loop consolidation (2026-06)
+- Made product merges DURABLE: new `product_merges` collection {alias_sku → canonical_sku}; `cogs_engine._shipment_lines()` resolves every line SKU through this alias map at the single choke point, so discovery/analytics/COGS/report/dashboard all roll merged SKUs into the canonical product PERMANENTLY (survives re-sync — re-running discover creates 0 new). POST /api/finance/products/{key}/map now accepts `source_keys[]`, writes aliases, re-points snapshots, drops alias COGS config (canonical COGS applies to all), and rebuilds. POST /api/finance/products/{key}/unmerge reverses it.
+- USER DECISION executed: merged Z9RX1778525 + G5T21781867 + S42A1777563 → canonical **SKU 1500 "Twisted Loop 1200GSM Microfiber" @ ₹185** (COGS unchanged, not estimated). **SKU 500 "Shine & Dry Combo" kept SEPARATE** (distinct product; mapping resolved to ok). Product identity uses SHIPROCKET line-item SKUs only — Shopify SKUs are fake placeholders and are NOT used for identity/matching/COGS (Shopify remains Net-Sales-only).
+- Result: catalog 8 → 5 products; Twisted Loop 617 units @ ₹185 = ₹1,14,145; only GlideWash (48542738841841) remains COGS-missing (1 unit). Report COGS == Dashboard COGS = ₹1,95,801 (unified). Merge proven durable (re-discover created 0). Verified via curl + UI screenshot (5 rows).
+

@@ -330,26 +330,42 @@ async def discover(user=Depends(get_current_user)):
 
 @finance_router.post("/products/{product_key}/map")
 async def map_product(product_key: str, payload: dict = Body(...), user=Depends(get_current_user)):
-    """Manual product mapping/merge for edge cases where identifiers can't be auto-reconciled.
-    Merges `source_key` into `product_key` (SKU stays authoritative). Never touches COGS."""
+    """Manual product mapping/merge for SKUs that are the SAME product. Merges `source_key`
+    (or a list `source_keys`) INTO `product_key` (the canonical SKU). Durable: writes an alias
+    in `product_merges` so future discovery/COGS roll the merged SKUs into the canonical product.
+    COGS is NEVER changed automatically — the canonical SKU's manual COGS applies to all."""
     target = product_key
-    source = str(payload.get("source_key") or "").strip()
     action = payload.get("action", "merge")
     if action == "resolve_conflict":
         await db.products.update_one({"_id": target}, {"$set": {"mapping_status": "ok", "updated_at": now_iso()}})
         return {"ok": True, "product_key": target, "mapping_status": "ok"}
-    if not source or source == target:
-        raise HTTPException(status_code=400, detail="source_key required and must differ from target")
-    src = await db.products.find_one({"_id": source})
-    if not src:
-        raise HTTPException(status_code=404, detail="source product not found")
-    # re-point snapshots + catalog; COGS config left to the merchant (manual)
-    await db.order_line_cogs.update_many({"sku": source}, {"$set": {"sku": target}})
-    await db.products.update_one({"_id": target},
-        {"$set": {"mapping_status": "ok", "updated_at": now_iso()},
-         "$addToSet": {"merged_from": source}})
-    await db.products.delete_one({"_id": source})
-    return {"ok": True, "merged": source, "into": target}
+    sources = payload.get("source_keys") or ([payload.get("source_key")] if payload.get("source_key") else [])
+    sources = [str(s).strip() for s in sources if s and str(s).strip() and str(s).strip() != target]
+    if not sources:
+        raise HTTPException(status_code=400, detail="source_key/source_keys required and must differ from target")
+    for source in sources:
+        await db.product_merges.update_one({"_id": source}, {"$set": {"_id": source, "canonical": target, "merged_at": now_iso()}}, upsert=True)
+        await db.order_line_cogs.update_many({"sku": source}, {"$set": {"sku": target}})
+        await db.products.update_one({"_id": target}, {"$addToSet": {"merged_from": source}})
+        await db.products.delete_one({"_id": source})
+        # remove the alias SKU's standalone COGS config so only the canonical COGS applies
+        await db.cogs_config.delete_one({"sku": source})
+    await db.products.update_one({"_id": target}, {"$set": {"mapping_status": "ok", "updated_at": now_iso()}})
+    # rebuild snapshots + catalog so aggregates reflect the merge immediately
+    await cogs_engine.discover_products()
+    await cogs_engine.recalculate_historical()
+    await db.reconciliation_cache.delete_many({})
+    return {"ok": True, "merged": sources, "into": target}
+
+
+@finance_router.post("/products/{product_key}/unmerge")
+async def unmerge_product(product_key: str, user=Depends(get_current_user)):
+    """Undo merges into this canonical product (removes its aliases)."""
+    r = await db.product_merges.delete_many({"canonical": product_key})
+    await cogs_engine.discover_products()
+    await cogs_engine.recalculate_historical()
+    await db.reconciliation_cache.delete_many({})
+    return {"ok": True, "aliases_removed": r.deleted_count}
 
 
 @finance_router.get("/report")

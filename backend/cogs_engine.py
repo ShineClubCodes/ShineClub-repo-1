@@ -55,8 +55,17 @@ def product_key(sku, product_id=None, name=None):
 # Line-item source: the FULL shipment population (authoritative), with a
 # matched-order fallback for any shipment whose line items weren't enriched.
 # --------------------------------------------------------------------------- #
+async def _alias_map():
+    """{alias_sku: canonical_sku} — durable product merges so discovery/analytics/COGS
+    roll merged SKUs into ONE canonical product permanently (survives re-sync)."""
+    rows = await db.product_merges.find({}).to_list(5000)
+    return {r["_id"]: r["canonical"] for r in rows}
+
+
 async def _shipment_lines():
-    """Return {shipment_id: {order_date, shipment_date, lines:[{sku,name,product_id,qty,net_total}]}}."""
+    """Return {shipment_id: {order_date, shipment_date, lines:[{sku,name,product_id,qty,net_total}]}}.
+    Line SKUs are resolved through the durable merge alias map (canonical SKU)."""
+    aliases = await _alias_map()
     ships = await db.shipments.find(
         {"source_system": "shiprocket"},
         {"shipment_id": 1, "sr_order_id": 1, "order_external_id": 1, "sr_channel_order_id": 1,
@@ -83,8 +92,11 @@ async def _shipment_lines():
             raw = items_by_srid.get(srid) or []
         lines = []
         for it in raw:
+            sku = (str(it.get("sku") or "").strip() or None)
+            if sku and sku in aliases:                     # resolve merged SKU → canonical
+                sku = aliases[sku]
             lines.append({
-                "sku": (str(it.get("sku") or "").strip() or None),
+                "sku": sku,
                 "name": it.get("name"),
                 "product_id": (str(it.get("product_id") or "").strip() or None),
                 "qty": int(_f(it.get("quantity") or it.get("units") or it.get("qty") or 0)) or 0,
