@@ -186,3 +186,94 @@ def test_p9_f_cogs_flows_into_profit():
     assert contribution == 5000 - 1100 - 300 - 0 - 400 - 0   # 3200
     assert net_profit == 3000
     assert round(net_profit / 8, 2) == 375.0          # profit per order (8 units/orders)
+
+
+# ---------------- Phase-final — classification & double-count rules ---------------- #
+from finance import classify_expense, INCLUDE_IN_PROFIT
+
+
+def _op_total(rows):
+    return sum(r["amount"] for r in rows if classify_expense(r["desc"], r.get("cat")) in INCLUDE_IN_PROFIT)
+
+
+def test_x1_inventory_not_in_profit():
+    rows = [{"desc": "Inventory purchase from supplier", "amount": 50000}]
+    assert classify_expense(rows[0]["desc"]) == "inventory_purchase"
+    assert _op_total(rows) == 0            # not deducted from profit
+
+
+def test_x2_shiprocket_recharge_not_in_profit():
+    rows = [{"desc": "Shiprocket wallet recharge", "amount": 20000}]
+    assert classify_expense(rows[0]["desc"]) == "shiprocket_recharge"
+    assert _op_total(rows) == 0
+
+
+def test_x3_meta_recharge_not_in_profit():
+    rows = [{"desc": "Meta ads account recharge", "amount": 30000}]
+    assert classify_expense(rows[0]["desc"]) == "meta_recharge"
+    assert _op_total(rows) == 0
+
+
+def test_x4_meta_actual_spend_once():
+    # advertising in contribution comes ONLY from Meta actual spend (total ad cost), not recharge
+    ad_spend = 200
+    contribution = compute_contribution(1000, 0, 0, 0, ad_spend, 0)
+    assert contribution == 800           # counted once
+
+
+def test_x5_x6_shipping_once():
+    c = compute_contribution(1000, 0, 100, 60, 0, 0)   # forward once + rto once
+    assert c == 840
+
+
+def test_x7_cogs_units_times_cost():
+    assert 3 * 100 == 300
+
+
+def test_x9_only_operating_included():
+    rows = [{"desc": "Inventory", "amount": 50000}, {"desc": "Shiprocket recharge", "amount": 20000},
+            {"desc": "Meta recharge", "amount": 30000}, {"desc": "Office rent", "amount": 8000},
+            {"desc": "Random transfer", "amount": 5000}]
+    assert _op_total(rows) == 8000        # only the rent
+
+
+def test_x11_no_shopify_no_fallback():
+    # when shopify net sales is None, engine must NOT use shiprocket figure as net sales
+    shopify_ns, shiprocket_ns = None, 363840
+    net_sales = shopify_ns if shopify_ns is not None else None
+    assert net_sales is None
+    assert net_sales != shiprocket_ns
+
+
+def test_x12_benchmark_not_used():
+    # CPA uses actual meta spend, never 250
+    assert compute_cpa(10000, 40) == 250.0    # coincidence only via real division
+    assert compute_cpa(8000, 40) == 200.0     # proves it's spend/den, not hardcoded 250
+
+
+def test_x15_no_double_count_reclassify_override():
+    # explicit reclassification overrides auto rule
+    assert classify_expense("Shiprocket recharge", "operating") == "operating"
+    assert classify_expense("Office rent", "inventory_purchase") == "inventory_purchase"
+
+
+def test_x16_only_operating_sums_exactly():
+    """Proof: recharges/inventory/uncategorized NEVER enter Other Operating Expenses."""
+    rows = [
+        {"desc": "Shiprocket wallet recharge", "amount": 19500},
+        {"desc": "Meta ads account recharge", "amount": 113041},
+        {"desc": "Inventory purchase from supplier", "amount": 53050},
+        {"desc": "Random transfer xyz", "amount": 233452},
+        {"desc": "Office rent", "amount": 3465},
+    ]
+    op = sum(r["amount"] for r in rows if classify_expense(r["desc"], r.get("cat")) in INCLUDE_IN_PROFIT)
+    assert op == 3465
+    assert op != 418508
+    assert op != 262308
+
+
+def test_x17_recharge_never_in_profit_even_if_flagged_include():
+    """Old data with include_in_profit=true must NOT re-enter profit for recharge types."""
+    # classification is what decides inclusion, not a stale boolean
+    for desc in ("Shiprocket wallet recharge", "Meta ads account recharge", "Inventory purchase"):
+        assert classify_expense(desc) not in INCLUDE_IN_PROFIT

@@ -190,3 +190,15 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Frontend Products page (nav-products): summary cards, incomplete-COGS banner, search, sort, table (edit per row), edit dialog (SKU disabled/stable, editable name + unit COGS). Saving invalidates the finance report so Financials use it immediately.
 - COGS flows into Contribution/Net Profit/Profit-per-order via the Phase 8 report (single source; no duplication).
 - Tests: 16/16 finance unit tests (incl. Phase 9 A–G) + 10/10 Phase 9 API tests + frontend E2E = 100% (iteration_11.json). Regression clean (Shiprocket ₹1,60,329 / ₹37,749 / 955 / 165; Meta intact). cogs_config starts empty — no invented data.
+
+## Financial expense-classification bug fix (2026-06) — VERIFIED
+- ROOT CAUSE: raw uploaded expense totals and stale `include_in_profit=true` flags could surface in the P&L/UI instead of category-gated operating expenses; profit was numeric even when Shopify Net Sales was missing.
+- FIX: `finance.py` computes Other Operating Expenses ONLY from `classify_expense(...) == 'operating'` (i.e. category == ACTUAL_OPERATING_EXPENSE); stale `include_in_profit` flags ignored. Recharges (Shiprocket ₹19,500, Meta ₹1,13,041), inventory purchases (₹53,050), and uncategorized (₹2,33,452) are strictly excluded from P&L.
+- Net Sales hard-locked to Shopify: `report()` ignores `net_sales_source` in settings; Contribution Profit / Net Profit / Profit per Order / waterfall are `null` (UI: N/A + INCOMPLETE data-quality warning) until Shopify Net Sales is set. No fallback to Shiprocket order totals.
+- Frontend `FinancialDashboard.jsx` renders null amounts as N/A and consumes `r.other_expenses.amount` / `p.waterfall` from the API; stale ₹2,62,308 value gone.
+- Verified end-to-end: 28/28 finance unit tests + API script + browser E2E = 100% backend/frontend (iteration_13.json, bug_verification_13.json). Other Operating Expenses = ₹3,465 with Shopify Net Sales unset; setting it recalculates numeric profit.
+- Known minor (non-P&L): report `excluded_cash_movements` is date-filtered while `/api/finance/expenses` by_category shows full uploaded totals — cosmetic only, does not affect P&L.
+
+## Backlog after bug fix
+- P2: Razorpay integration for accurate payment gateway fees (currently manual gateway-fees CRUD).
+- P2: Weekly email digest (orders, net revenue, RTO rate, high-RTO alerts).

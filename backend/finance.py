@@ -29,7 +29,29 @@ DEFAULT_SETTINGS = {
     "roas_revenue_basis": "net_sales", # net_sales | gross
     "mer_revenue_basis": "net_sales",  # net_sales | gross
     "historical_cpa_benchmark": 250,   # DISPLAY ONLY — never used in live calc
+    "net_sales_source": "shopify",     # shopify (authoritative) | shiprocket (operational proxy)
+    "shopify_net_sales": None,         # manual/imported Shopify Net Sales for the period; NO Shiprocket fallback
 }
+
+# Expense finance-classification. Only 'operating' is deducted from profit.
+FIN_CATEGORIES = ["inventory_purchase", "shiprocket_recharge", "meta_recharge", "operating", "other"]
+INCLUDE_IN_PROFIT = {"operating"}
+
+
+def classify_expense(description: str, stored: str = None) -> str:
+    if stored in FIN_CATEGORIES:
+        return stored
+    d = (description or "").lower()
+    if any(w in d for w in ("shiprocket", "ship rocket", "wallet recharge", "srwallet")):
+        return "shiprocket_recharge"
+    if any(w in d for w in ("meta", "facebook", "fb ads", "ad account", "ads recharge", "ads fund", "ad fund")):
+        return "meta_recharge"
+    if any(w in d for w in ("inventory", "stock purchase", "raw material", "vendor", "supplier", "goods purchase", "purchase order")):
+        return "inventory_purchase"
+    if any(w in d for w in ("salary", "payroll", "rent", "software", "subscription", "saas", "packaging",
+                            "professional", "office", "electricity", "internet", "accounting", "legal")):
+        return "operating"
+    return "other"       # uncategorized -> NOT included until explicitly classified
 
 DATE_FIELDS = {"order_date": "order_date", "delivery_date": "delivered_date", "rto_date": "rto_received_date"}
 DATE_LABELS = {"order_date": "Order Date", "delivery_date": "Delivery Date", "rto_date": "RTO Date"}
@@ -80,7 +102,7 @@ async def read_settings(user=Depends(get_current_user)):
 
 @finance_router.post("/settings")
 async def update_settings(payload: dict = Body(...), user=Depends(get_current_user)):
-    allowed = {k for k in DEFAULT_SETTINGS if k != "_id"}
+    allowed = {k for k in DEFAULT_SETTINGS if k not in ("_id", "net_sales_source")}  # net_sales_source hard-locked to Shopify
     upd = {k: v for k, v in payload.items() if k in allowed}
     await db.financial_settings.update_one({"_id": SETTINGS_ID}, {"$set": {**upd, "updated_at": now_iso()}}, upsert=True)
     return await get_settings()
@@ -139,6 +161,52 @@ async def delete_fee(fee_id: str, user=Depends(get_current_user)):
     from bson import ObjectId
     await db.gateway_fees.delete_one({"_id": ObjectId(fee_id)})
     return {"ok": True}
+
+
+@finance_router.post("/shopify-net-sales")
+async def set_shopify_net_sales(payload: dict = Body(...), user=Depends(get_current_user)):
+    """Manually set/import Shopify Net Sales (authoritative). No Shiprocket fallback."""
+    v = payload.get("net_sales")
+    await db.financial_settings.update_one(
+        {"_id": SETTINGS_ID},
+        {"$set": {"shopify_net_sales": (None if v in (None, "") else float(v)),
+                  "net_sales_source": payload.get("source", "shopify"), "updated_at": now_iso()}}, upsert=True)
+    return await get_settings()
+
+
+# ---- Expense classification (cash transactions ≠ P&L) ----
+@finance_router.get("/expenses")
+async def list_expenses(user=Depends(get_current_user)):
+    rows = await db.expenses.find({}).sort("date", -1).to_list(20000)
+    out, by_cat = [], defaultdict(lambda: {"count": 0, "amount": 0.0})
+    for r in rows:
+        cat = classify_expense(r.get("description"), r.get("finance_category"))
+        inc = cat in INCLUDE_IN_PROFIT
+        by_cat[cat]["count"] += 1
+        by_cat[cat]["amount"] += r.get("amount") or 0
+        out.append({"id": str(r["_id"]), "date": r.get("date"), "description": r.get("description"),
+                    "amount": r.get("amount") or 0, "finance_category": cat, "include_in_profit": inc,
+                    "auto": r.get("finance_category") not in FIN_CATEGORIES, "source": r.get("source_type") or "manual",
+                    "notes": r.get("notes")})
+    return {"expenses": out,
+            "by_category": {k: {"count": v["count"], "amount": round(v["amount"], 2)} for k, v in by_cat.items()},
+            "operating_total": round(sum(e["amount"] for e in out if e["include_in_profit"]), 2),
+            "rules": {"inventory_purchase": "NO — enters stock; recognised via COGS when sold",
+                      "shiprocket_recharge": "NO — cash into wallet; actual freight comes from /shipments",
+                      "meta_recharge": "NO — funding; actual ad spend comes from Meta API",
+                      "operating": "YES — genuine operating expense",
+                      "other": "NO — until explicitly reclassified"}}
+
+
+@finance_router.post("/expenses/{expense_id}/classify")
+async def classify(expense_id: str, payload: dict = Body(...), user=Depends(get_current_user)):
+    from bson import ObjectId
+    cat = payload.get("finance_category")
+    if cat not in FIN_CATEGORIES:
+        raise HTTPException(status_code=400, detail=f"category must be one of {FIN_CATEGORIES}")
+    await db.expenses.update_one({"_id": ObjectId(expense_id)},
+                                 {"$set": {"finance_category": cat, "updated_at": now_iso()}})
+    return {"id": expense_id, "finance_category": cat, "include_in_profit": cat in INCLUDE_IN_PROFIT}
 
 
 # --------------------------------------------------------------------------- #
@@ -236,8 +304,20 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     n_orders = len(orders)
     quantity = sum(int(o.get("quantity") or 0) for o in orders)
     gross = round(sum(o.get("payment") or 0 for o in orders), 2)
-    net_sales = round(sum((o.get("net_revenue") if s["deduct_discounts"] else o.get("payment")) or 0 for o in orders), 2)
-    deductions = round(gross - net_sales, 2)
+    sr_net_sales = round(sum((o.get("net_revenue") if s["deduct_discounts"] else o.get("payment")) or 0 for o in orders), 2)
+    # NET SALES: Shopify authoritative ONLY — hard-blocked, NO Shiprocket fallback under any setting.
+    net_sales_source = "shopify"
+    shopify_ns = s.get("shopify_net_sales")
+    net_sales_available = shopify_ns is not None
+    if net_sales_available:
+        net_sales = round(float(shopify_ns), 2)
+    else:
+        net_sales = None
+        warnings.append({"type": "shopify_net_sales_unavailable",
+                         "message": "Shopify Net Sales unavailable — set it in Financials (no Shiprocket fallback). "
+                                    "Profit is INCOMPLETE. Shiprocket order value (₹%s) shown only as an operational proxy." % sr_net_sales})
+    ns_for_calc = net_sales if net_sales is not None else 0.0
+    deductions = round(gross - sr_net_sales, 2)
 
     delivered = cancelled = rto = 0
     pay_received = pay_pending = cod_received = cod_pending = prepaid = 0.0
@@ -323,11 +403,22 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         warnings.append({"type": "gateway_fees_not_configured",
                          "message": "Payment Gateway Fees: Not configured — excluded from profit (treated as ₹0; configure to include)."})
 
-    # Other operating expenses (internal — existing expenses collection)
+    # Other operating expenses — ONLY transactions classified as 'operating'.
+    # Inventory purchases / Shiprocket recharges / Meta recharges are cash movements, NOT P&L.
     exp_rows = await db.expenses.find({"date": {"$gte": lo, "$lte": e.isoformat()}}, {"_id": 0}).to_list(20000)
-    other_expenses = round(sum(x.get("amount") or 0 for x in exp_rows), 2)
-    if not exp_rows:
-        warnings.append({"type": "no_operating_expenses", "message": "No operating expenses entered for this period."})
+    exp_by_cat = defaultdict(float)
+    for x in exp_rows:
+        exp_by_cat[classify_expense(x.get("description"), x.get("finance_category"))] += x.get("amount") or 0
+    other_expenses = round(exp_by_cat.get("operating", 0.0), 2)
+    excluded_cash = {k: round(v, 2) for k, v in exp_by_cat.items() if k != "operating"}
+    unclassified = round(exp_by_cat.get("other", 0.0), 2)
+    if unclassified:
+        warnings.append({"type": "expense_classification_incomplete",
+                         "message": f"₹{unclassified} of expenses are Other/Uncategorised — excluded from profit until classified."})
+    if excluded_cash:
+        warnings.append({"type": "cash_movements_excluded",
+                         "message": "Inventory purchases / Shiprocket recharges / Meta recharges are cash movements, "
+                                    "excluded from profit (inventory recognised via COGS; freight via /shipments; ad spend via Meta)."})
 
     # data-quality flags
     if cogs_missing_orders:
@@ -343,7 +434,7 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
 
     # P&L
     ad_spend_for_pl = total_ad_cost      # Phase-7 rule: Total Ad Cost used in profit math
-    contribution = compute_contribution(net_sales, cogs_total, forward, rto_ship, ad_spend_for_pl, gateway_fees)
+    contribution = compute_contribution(ns_for_calc, cogs_total, forward, rto_ship, ad_spend_for_pl, gateway_fees)
     net_profit = compute_net_profit(contribution, other_expenses)
 
     # denominators
@@ -351,23 +442,30 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     cpa_den = denoms.get(s["cpa_denominator"], n_orders)
     aov_den = denoms.get(s["aov_denominator"], n_orders)
     po_den = denoms.get(s["order_basis"], n_orders)
-    roas_rev = net_sales if s["roas_revenue_basis"] == "net_sales" else gross
-    mer_rev = net_sales if s["mer_revenue_basis"] == "net_sales" else gross
+    roas_rev = ns_for_calc if s["roas_revenue_basis"] == "net_sales" else gross
+    mer_rev = ns_for_calc if s["mer_revenue_basis"] == "net_sales" else gross
 
     cogs_complete = cogs_missing_orders == 0
-    partial = (not cogs_complete) or (not gateway_configured) or bool(fwd_missing)
+    partial = (not cogs_complete) or (not gateway_configured) or bool(fwd_missing) or (not net_sales_available)
+    data_quality = "INCOMPLETE" if not net_sales_available else ("PARTIALLY RECONCILED" if partial else "COMPLETE")
 
     return {
         "period": {"start": st.isoformat(), "end": e.isoformat()},
         "date_basis": basis, "date_basis_label": DATE_LABELS[basis],
         "partial_incomplete": partial,
+        "data_quality": data_quality,
+        "net_sales_source": net_sales_source,
         "revenue": {
-            "gross_order_value": {"amount": gross, "source": "Shiprocket", "date_basis": DATE_LABELS[basis],
-                                  "definition": "Σ Shiprocket order total (payment) before configured deductions"},
-            "net_sales": {"amount": net_sales, "source": "Shiprocket", "date_basis": DATE_LABELS[basis],
-                          "definition": "Gross − discounts" if s["deduct_discounts"] else "Gross (no deductions configured)"},
-            "deductions": {"amount": deductions, "definition": "Real Shiprocket discounts" if s["deduct_discounts"] else "None"},
+            "gross_order_value": {"amount": gross, "source": "Shiprocket (operational proxy)", "date_basis": DATE_LABELS[basis],
+                                  "definition": "Σ Shiprocket order total — NOT Net Sales"},
+            "net_sales": {"amount": net_sales, "available": net_sales_available,
+                          "source": "Shopify" if net_sales_source == "shopify" else "Shiprocket (proxy)",
+                          "date_basis": "Shopify sales date" if net_sales_source == "shopify" else DATE_LABELS[basis],
+                          "shiprocket_proxy": sr_net_sales,
+                          "definition": "Shopify Net Sales (Gross − Discounts − Reversals)" if net_sales_source == "shopify" else ("Gross − discounts" if s["deduct_discounts"] else "Gross")},
+            "deductions": {"amount": deductions, "definition": "Shiprocket discounts (proxy)"},
         },
+        "excluded_cash_movements": excluded_cash,
         "orders": {"count": n_orders, "quantity": quantity, "delivered": delivered,
                    "cancelled": cancelled, "rto": rto, "rto_pct": compute_rto_pct(rto, n_orders),
                    "date_basis": DATE_LABELS[basis]},
@@ -394,36 +492,44 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         "gateway_fees": {"amount": gateway_fees if gateway_configured else None,
                          "configured": gateway_configured, "source": "Internal (manual)",
                          "used_in_pl": gateway_fees, "note": None if gateway_configured else "Not configured"},
-        "other_expenses": {"amount": other_expenses, "source": "Internal (expenses)", "date_basis": "Expense Date"},
+        "other_expenses": {"amount": other_expenses, "source": "Internal (classified 'operating' only)",
+                           "date_basis": "Expense Date", "excluded_cash_movements": excluded_cash,
+                           "unclassified": unclassified,
+                           "definition": "Σ expenses explicitly classified 'Actual Operating Expense'. Inventory/Shiprocket/Meta recharges excluded."},
         "metrics": {
             "cpa": {"value": compute_cpa(base_ad_spend, cpa_den), "basis": f"Meta Spend ÷ {s['cpa_denominator']} ({cpa_den})"},
-            "aov": {"value": compute_aov(net_sales, aov_den), "revenue_basis": "Net Sales",
+            "aov": {"value": compute_aov(ns_for_calc, aov_den) if net_sales_available else None, "revenue_basis": "Net Sales",
                     "order_basis": s["aov_denominator"], "date_basis": DATE_LABELS[basis]},
             "business_roas": {"value": compute_roas(roas_rev, base_ad_spend),
                               "revenue_basis": s["roas_revenue_basis"], "date_basis": DATE_LABELS[basis],
-                              "definition": "Shiprocket revenue ÷ Meta ad spend"},
+                              "definition": "Shopify Net Sales ÷ Meta ad spend"},
             "meta_roas": {"value": meta_reported_roas, "definition": "Meta-reported purchase value ÷ Meta spend",
                           "source": "Meta Ads"},
             "mer": {"value": compute_roas(mer_rev, base_ad_spend), "revenue_basis": s["mer_revenue_basis"],
                     "ad_spend_basis": "Meta base spend", "date_basis": DATE_LABELS[basis]},
-            "profit_per_order": {"value": round(net_profit / po_den, 2) if po_den else None, "order_basis": s["order_basis"]},
+            "profit_per_order": {"value": (round(net_profit / po_den, 2) if (net_sales_available and po_den) else None), "order_basis": s["order_basis"]},
             "historical_cpa_benchmark": s["historical_cpa_benchmark"],
         },
         "profitability": {
-            "net_sales": net_sales, "cogs": cogs_total, "forward_shipping": forward, "rto_shipping": rto_ship,
-            "advertising": total_ad_cost, "gateway_fees": gateway_fees, "contribution_profit": contribution,
-            "other_expenses": other_expenses, "net_profit": net_profit,
+            "net_sales": net_sales, "net_sales_available": net_sales_available,
+            "cogs": cogs_total, "forward_shipping": forward, "rto_shipping": rto_ship,
+            "advertising": total_ad_cost, "gateway_fees": gateway_fees,
+            "contribution_profit": contribution if net_sales_available else None,
+            "other_expenses": other_expenses,
+            "net_profit": net_profit if net_sales_available else None,
+            "net_profit_note": None if net_sales_available else "Net Profit withheld — Shopify Net Sales unavailable.",
             "waterfall": [
-                {"label": "Net Sales", "amount": net_sales, "type": "start"},
+                {"label": "Net Sales" + ("" if net_sales_available else " (unavailable)"), "amount": ns_for_calc, "type": "start"},
                 {"label": "COGS", "amount": -cogs_total, "type": "cost"},
                 {"label": "Forward Shipping", "amount": -forward, "type": "cost"},
                 {"label": "RTO Shipping", "amount": -rto_ship, "type": "cost"},
                 {"label": "Advertising (Total Ad Cost)", "amount": -total_ad_cost, "type": "cost"},
                 {"label": "Payment Gateway Fees", "amount": -gateway_fees, "type": "cost"},
-                {"label": "Contribution Profit", "amount": contribution, "type": "subtotal"},
+                {"label": "Contribution Profit", "amount": (contribution if net_sales_available else None), "type": "subtotal"},
                 {"label": "Other Operating Expenses", "amount": -other_expenses, "type": "cost"},
-                {"label": "Net Profit", "amount": net_profit, "type": "total"},
+                {"label": "Net Profit", "amount": (net_profit if net_sales_available else None), "type": "total"},
             ],
+            "excluded_from_profit": excluded_cash,
         },
         "sources": {"operational": "Shiprocket", "advertising": "Meta Ads",
                     "internal": "COGS, Gateway Fees, Other Expenses", "excluded": ["Shopify", "Razorpay"]},

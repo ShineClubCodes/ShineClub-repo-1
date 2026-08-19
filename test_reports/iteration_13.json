@@ -1,0 +1,49 @@
+{
+  "verdict": "fixed",
+  "user_reported_bug": "Frontend Profitability Breakdown STILL shows Other Operating Expenses = ₹2,62,308 and Net Profit = -₹2,45,215, contradicting that genuine operating expenses are only ₹3,465. Recharge/funding transactions (Shiprocket recharge ₹19,500, Meta recharge ₹1,13,041, inventory ₹53,050, uncategorized ₹2,33,452) must NEVER be counted as expenses; only explicitly-classified genuine operating expenses (₹3,465) go into Other Operating Expenses. Fix the actual calculation pipeline (not just the label). Other Operating Expenses must equal Σ transactions where category is ACTUAL_OPERATING_EXPENSE only — never the raw uploaded expense total. Recharges must not enter profit even if an old include_in_profit=true flag exists. Recalculate Contribution Profit, Net Profit, Profit per Order. Show Data Quality warning if Shopify Net Sales or COGS incomplete.",
+  "summary": "No relevant testing skill found. Verified the exact finance bug end-to-end: unit tests pass (28/28), API returns Other Operating Expenses ₹3,465 with Shopify Net Sales unset and withholds Contribution Profit/Net Profit/Profit per Order, net_sales_source is hard-locked to Shopify, recharges/stale include_in_profit are excluded unless explicitly reclassified, and the Financials UI renders ₹3,465 with N/A profit and INCOMPLETE data quality. Also verified setting Shopify Net Sales in UI recalculates numeric profit, then reset it to null.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "GET /api/finance/report?start=2024-01-01&end=2026-12-31",
+        "issue": "excluded_cash_movements in the dated report is period/date-filtered (shiprocket_recharge ₹500, meta_recharge ₹98,541, inventory_purchase ₹53,050, other ₹1,06,752), while /api/finance/expenses by_category shows the full uploaded cash-movement totals requested (shiprocket_recharge ₹19,500, meta_recharge ₹1,13,041, inventory_purchase ₹53,050, other ₹2,33,452). This does not affect P&L: Other Operating Expenses remains ₹3,465."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/test_reports/test_finance_bug_api_iteration_13.py",
+    "/app/test_reports/dump_finance_expenses_iteration_13.py",
+    "/app/test_reports/finance_expenses_dump_iteration_13.json",
+    "/app/backend/tests/test_finance.py"
+  ],
+  "action_items": [
+    "Optional: if the report endpoint must display full uploaded cash-movement bucket totals regardless of expense date/null date, align excluded_cash_movements semantics with /api/finance/expenses. The reported P&L/UI bug itself is fixed."
+  ],
+  "critical_code_review_comments": [
+    "backend/finance.py now calculates other_expenses only from classify_expense(...) == 'operating' and ignores stale include_in_profit flags.",
+    "backend/finance.py hard-locks net_sales_source to Shopify in report and ignores net_sales_source in settings update; profit fields/waterfall are null when Shopify Net Sales is unavailable.",
+    "frontend/src/pages/FinancialDashboard.jsx renders null amounts as N/A and consumes r.other_expenses.amount/p.waterfall from the API; UI no longer shows the stale ₹2,62,308 value."
+  ],
+  "updated_files": [
+    "/app/test_reports/test_finance_bug_api_iteration_13.py",
+    "/app/test_reports/dump_finance_expenses_iteration_13.py",
+    "/app/test_reports/finance_expenses_dump_iteration_13.json",
+    "/app/test_reports/bug_verification_13.json",
+    "/app/test_reports/iteration_13.json"
+  ],
+  "success_rate": {
+    "backend": "100%",
+    "frontend": "100%"
+  },
+  "seed_data_creation": "Created temporary expenses during API verification to test explicit operating classification and stale include_in_profit=true recharge behavior; all temporary expenses were deleted and Shopify Net Sales was reset to null.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Iteration 13 focused only on the financial profitability bug. Credentials came from /app/memory/test_credentials.md. Unit command: cd /app/backend && python3 -m pytest tests/test_finance.py -o addopts='' -q -> 28 passed. API script passed. Browser flow passed with selectors nav-finance, fin-otherexp, fin-netprofit, fin-ppo, fin-waterfall, fin-shopify-input/save. Do not trigger Shiprocket/Meta syncs.",
+  "rca_of_the_issue": "Regression was in the finance calculation/rendering pipeline: raw uploaded expense totals and stale include_in_profit flags could surface in P&L/UI instead of category-gated operating expenses, and profit was previously numeric despite missing Shopify Net Sales. The verified fix uses finance_category/classification as the source of truth, excludes recharge/funding/inventory/uncategorized cash movements from P&L, and withholds profit metrics until Shopify Net Sales is set. No mocked APIs were used."
+}

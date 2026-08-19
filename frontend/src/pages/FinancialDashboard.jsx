@@ -48,6 +48,11 @@ function Settings() {
   const addFee = useMutation({ mutationFn: async (p) => (await api.post("/finance/gateway-fees", p)).data, onSuccess: () => { toast.success("Fee added"); qc.invalidateQueries({ queryKey: ["fin-fees"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
   const [sku, setSku] = useState(""); const [uc, setUc] = useState("");
   const [famt, setFamt] = useState(""); const [fdate, setFdate] = useState(new Date().toISOString().slice(0, 10)); const [fdesc, setFdesc] = useState("");
+  const [shopifyNs, setShopifyNs] = useState("");
+  const { data: exp } = useQuery({ queryKey: ["fin-expenses"], queryFn: async () => (await api.get("/finance/expenses")).data });
+  const setShopify = useMutation({ mutationFn: async () => (await api.post("/finance/shopify-net-sales", { net_sales: shopifyNs === "" ? null : parseFloat(shopifyNs), source: "shopify" })).data, onSuccess: () => { toast.success("Shopify Net Sales saved"); qc.invalidateQueries({ queryKey: ["fin-report"] }); qc.invalidateQueries({ queryKey: ["fin-settings"] }); } });
+  const reclass = useMutation({ mutationFn: async ({ id, cat }) => (await api.post(`/finance/expenses/${id}/classify`, { finance_category: cat })).data, onSuccess: () => { toast.success("Reclassified"); qc.invalidateQueries({ queryKey: ["fin-expenses"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
+  const CATS = [["inventory_purchase", "Inventory Purchase"], ["shiprocket_recharge", "Shiprocket Recharge"], ["meta_recharge", "Meta Ads Recharge"], ["operating", "Actual Operating Expense"], ["other", "Other / Uncategorized"]];
   const sel = (key, opts) => (
     <select value={s?.[key] ?? ""} onChange={(e) => save.mutate({ [key]: e.target.value })} className="h-8 rounded-md bg-[#0f1219] border border-white/10 text-slate-300 text-xs px-2" data-testid={`fin-set-${key}`}>
       {opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -93,6 +98,38 @@ function Settings() {
           </div>
         </Card>
       </div>
+      <Card className="bg-[#141821] border-white/5 p-4" data-testid="fin-shopify-card">
+        <p className="text-sm font-medium text-slate-200 mb-1">Net Sales Source — Shopify (authoritative)</p>
+        <p className="text-xs text-slate-500 mb-3">Net Sales must come from Shopify (Gross − Discounts − Sales Reversals). No Shiprocket fallback — if unset, Net Profit is withheld as INCOMPLETE.</p>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-slate-400">Shopify Net Sales (₹) for the selected period</span>
+          <Input type="number" value={shopifyNs} onChange={(e) => setShopifyNs(e.target.value)} placeholder={s?.shopify_net_sales ?? "e.g. 758958"} className="w-40 h-8 bg-[#0f1219] border-white/10" data-testid="fin-shopify-input" />
+          <Button size="sm" onClick={() => setShopify.mutate()} disabled={setShopify.isPending} className="h-8 bg-amber-400 text-black" data-testid="fin-shopify-save">Save</Button>
+          <span className="text-xs text-slate-500">Current: {s?.shopify_net_sales != null ? inr(s.shopify_net_sales) : "unavailable"}</span>
+        </div>
+      </Card>
+      <Card className="bg-[#141821] border-white/5 p-4" data-testid="fin-expense-classify">
+        <p className="text-sm font-medium text-slate-200 mb-1">Expense Classification — only "Actual Operating Expense" hits profit</p>
+        <p className="text-xs text-slate-500 mb-3">Operating total (in profit): <b className="text-amber-300">{inr(exp?.operating_total)}</b>. Inventory / Shiprocket / Meta recharges are cash movements — excluded.</p>
+        <div className="max-h-80 overflow-auto"><Table>
+          <TableHeader><TableRow className="border-white/5 hover:bg-transparent">{["Date", "Description", "Amount", "Category", "In Profit?"].map((h) => <TableHead key={h} className="text-slate-400 text-xs">{h}</TableHead>)}</TableRow></TableHeader>
+          <TableBody>
+            {(exp?.expenses || []).slice(0, 200).map((x) => (
+              <TableRow key={x.id} className="border-white/5 text-xs">
+                <TableCell className="text-slate-500">{(x.date || "").slice(0, 10)}</TableCell>
+                <TableCell className="text-slate-300 max-w-[260px] truncate">{x.description}</TableCell>
+                <TableCell className="tabular-nums">{inr(x.amount)}</TableCell>
+                <TableCell>
+                  <select value={x.finance_category} onChange={(e) => reclass.mutate({ id: x.id, cat: e.target.value })} className="h-7 rounded bg-[#0f1219] border border-white/10 text-slate-300 text-xs px-1" data-testid={`fin-expense-cat-${x.id}`}>
+                    {CATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>{x.auto && <span className="ml-1 text-[10px] text-slate-500">auto</span>}
+                </TableCell>
+                <TableCell>{x.include_in_profit ? <span className="text-emerald-400">YES</span> : <span className="text-slate-500">NO</span>}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table></div>
+      </Card>
     </div>
   );
 }
@@ -153,9 +190,9 @@ export default function FinancialDashboard() {
         </Card>
       ) : (
         <>
-          {r.partial_incomplete && (
-            <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-4 py-2.5 text-sm text-amber-200" data-testid="fin-partial-banner">
-              <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0" /> Partial / Incomplete Data — some components are missing (see warnings). Profit figures are not final.
+          {(r.partial_incomplete || r.data_quality !== "COMPLETE") && (
+            <div className={`flex items-start gap-2 rounded-lg border px-4 py-2.5 text-sm ${r.data_quality === "INCOMPLETE" ? "border-red-500/25 bg-red-500/[0.08] text-red-200" : "border-amber-500/25 bg-amber-500/[0.08] text-amber-200"}`} data-testid="fin-partial-banner">
+              <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0" /> Data Quality: <b>{r.data_quality}</b> — {r.profitability?.net_profit_note || "some components are missing (see warnings). Profit figures are not final."}
             </div>
           )}
           <p className="text-xs text-slate-500">Showing <b className="text-slate-300">{r.period?.start} → {r.period?.end}</b> · Order metrics on <b className="text-slate-300">{r.date_basis_label} basis</b>. Advertising = Meta ad-spend date; expenses = expense date (labelled per section).</p>
