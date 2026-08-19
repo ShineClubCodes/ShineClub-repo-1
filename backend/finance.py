@@ -63,9 +63,13 @@ DATE_LABELS = {"order_date": "Order Date", "delivery_date": "Delivery Date", "rt
 # --------------------------------------------------------------------------- #
 # PURE CALCULATOR (deterministic — unit-tested)
 # --------------------------------------------------------------------------- #
-def compute_contribution(net_sales, cogs, forward_shipping, rto_shipping, ad_spend, gateway_fees):
-    """Contribution Profit = Net Sales − COGS − Forward − RTO − Advertising − Gateway Fees."""
-    return round(net_sales - cogs - forward_shipping - rto_shipping - ad_spend - gateway_fees, 2)
+def compute_contribution(net_sales, cogs, forward_shipping, rto_shipping, ad_spend, cod_fee=0.0, gateway_fees=0.0):
+    """Contribution = Net Sales − COGS − Forward − RTO − Advertising − COD handling fee − Gateway Fees.
+
+    `cod_fee` is the Shiprocket COD handling/collection fee charged TO the merchant
+    (shipments.cod_fee ← /shipments charges.cod_charges). It is NOT the gross COD
+    collected from customers (that is order revenue, never deducted here)."""
+    return round(net_sales - cogs - forward_shipping - rto_shipping - ad_spend - cod_fee - gateway_fees, 2)
 
 
 def compute_net_profit(contribution, other_expenses):
@@ -445,8 +449,14 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
 
     # P&L
     ad_spend_for_pl = total_ad_cost      # Phase-7 rule: Total Ad Cost used in profit math
-    contribution = compute_contribution(ns_for_calc, cogs_total, forward, rto_ship, ad_spend_for_pl, gateway_fees)
+    # COD HANDLING FEE — verified: shipments.cod_fee ← /shipments charges.cod_charges,
+    # the per-shipment fee Shiprocket charges the merchant (NOT gross customer COD).
+    cod_handling_fee = ship["cod_charges"] or 0.0
+    contribution = compute_contribution(ns_for_calc, cogs_total, forward, rto_ship, ad_spend_for_pl, cod_handling_fee, gateway_fees)
     net_profit = compute_net_profit(contribution, other_expenses)
+
+    # gross COD collected FROM customers (revenue money-flow, NOT an expense) — kept separate
+    cod_customer_collection = round(cod_received + cod_pending, 2)
 
     # denominators
     denoms = {"orders": n_orders, "delivered": delivered, "meta_purchases": meta_purchases}
@@ -504,21 +514,54 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
                                      key=lambda x: -x["total_cogs"])[:50]},
         "shipping": {"forward": {"amount": ship["forward_shipping"], "source": "Shiprocket /shipments (all shipments)", "date_basis": DATE_LABEL},
                      "rto": {"amount": ship["rto_shipping"], "source": "Shiprocket /shipments (all shipments)"},
-                     "cod_charges": {"amount": ship["cod_charges"], "note": "COD collection fee — shown separately; NOT in shipping total or Contribution."},
+                     "cod_charges": {"amount": ship["cod_charges"], "note": "COD handling FEE charged by Shiprocket to the merchant — deducted ONCE in Contribution (NOT part of the shipping total; NOT the gross customer COD)."},
                      "total": ship["total_shipping"], "available": ship["available"],
                      "date_basis": DATE_LABEL,
                      "definition": "Forward Shipping (Σ forward_freight, all shipments) + RTO Shipping (Σ rto_freight). No double counting. Shipment Date basis."},
+        "cod": {
+            "handling_fee": {"amount": ship["cod_charges"], "used_in_pl": cod_handling_fee,
+                             "field": "shipments.cod_fee ← Shiprocket /shipments charges.cod_charges",
+                             "definition": "Per-shipment COD handling/collection FEE charged BY Shiprocket TO the merchant (rate-card ~₹26–71/shipment). Deducted ONCE in Contribution.",
+                             "shipments_charged": ship["shipments_with_cod"]},
+            "customer_collection": {"amount": cod_customer_collection,
+                                    "field": "orders.payment where is_cod=true (Shiprocket)",
+                                    "definition": "GROSS COD amount collected FROM customers (received + pending). This is revenue money-flow, NOT an expense — never deducted.",
+                                    "received": round(cod_received, 2), "pending": round(cod_pending, 2)},
+        },
         "shipping_reconciliation": ship["reconciliation"] | {"fields_used": ship["fields_used"],
                                     "shipments_total": ship["shipments_total"], "shipments_matched": ship["shipments_matched"],
                                     "shipments_unmatched": ship["shipments_unmatched"], "shipments_missing_charges": ship["shipments_missing_charges"],
                                     "shipments_with_forward": ship["shipments_with_forward"], "shipments_with_rto_freight": ship["shipments_with_rto_freight"],
                                     "rto_round_trip_cost": ship["rto_round_trip_cost"], "warnings": ship["warnings"]},
+        "financial_reconciliation": {
+            "note": "Every underlying transaction belongs to exactly ONE financial category — no amount is deducted twice.",
+            "shiprocket_fields": {
+                "forward_freight": {"field": "shipments.forward_freight ← /shipments charges.charge_weight_amount (fallback applied_weight_amount)",
+                                    "meaning": "Actual forward-leg freight billed to the merchant.", "in_pl": "Contribution (Forward Shipping)", "amount": ship["forward_shipping"]},
+                "rto_freight": {"field": "shipments.rto_freight ← /shipments charges.charged_weight_amount_rto",
+                                "meaning": "Actual return-leg freight for RTO shipments billed to the merchant.", "in_pl": "Contribution (RTO Shipping)", "amount": ship["rto_shipping"]},
+                "cod_collection": {"field": "orders.payment where is_cod=true",
+                                   "meaning": "Gross COD collected FROM customers.", "in_pl": "NOT an expense — revenue money-flow only, kept separate.", "amount": cod_customer_collection},
+                "cod_handling_fee": {"field": "shipments.cod_fee ← /shipments charges.cod_charges",
+                                     "meaning": "COD handling FEE charged BY Shiprocket TO the merchant.", "in_pl": "Contribution (COD Handling Fee) — deducted once.", "amount": ship["cod_charges"]},
+                "shiprocket_recharge": {"field": "expenses.finance_category = shiprocket_recharge",
+                                        "meaning": "Wallet top-up / cash funding into Shiprocket.", "in_pl": "EXCLUDED — cash movement; actual freight already captured from /shipments.", "amount": excluded_cash.get("shiprocket_recharge", 0.0)},
+                "meta_recharge": {"field": "expenses.finance_category = meta_recharge",
+                                  "meaning": "Meta ad-account top-up / cash funding.", "in_pl": "EXCLUDED — cash movement; actual spend captured from Meta API.", "amount": excluded_cash.get("meta_recharge", 0.0)},
+                "inventory_purchase": {"field": "expenses.finance_category = inventory_purchase",
+                                       "meaning": "Inventory acquisition (stock/cash movement).", "in_pl": "EXCLUDED — recognised via COGS when sold, never an extra P&L expense.", "amount": excluded_cash.get("inventory_purchase", 0.0)},
+            },
+            "date_basis": {"shipping": DATE_LABEL, "orders_cogs_payments": DATE_LABELS[basis], "advertising": "Meta Ad Spend Date", "net_sales": "Shopify order-created date"},
+        },
         "advertising": {"base_ad_spend": base_ad_spend, "tax_rate": tax_rate, "tax_amount": ad_tax,
                         "total_ad_cost": total_ad_cost, "source": "Meta Ads", "date_basis": "Meta Ad Spend Date",
                         "definition": "Total Ad Cost = Base Meta spend + configured tax; used in profit math"},
         "gateway_fees": {"amount": gateway_fees if gateway_configured else None,
                          "configured": gateway_configured, "source": "Internal (manual)",
                          "used_in_pl": gateway_fees, "note": None if gateway_configured else "Not configured"},
+        "cod_handling_fee": {"amount": cod_handling_fee, "used_in_pl": cod_handling_fee,
+                             "source": "Shiprocket /shipments (charges.cod_charges)",
+                             "definition": "COD handling fee charged to the merchant — deducted once in Contribution."},
         "other_expenses": {"amount": other_expenses, "source": "Internal (classified 'operating' only)",
                            "date_basis": "Expense Date", "excluded_cash_movements": excluded_cash,
                            "unclassified": unclassified,
@@ -540,7 +583,7 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         "profitability": {
             "net_sales": net_sales, "net_sales_available": net_sales_available,
             "cogs": cogs_total, "forward_shipping": forward, "rto_shipping": rto_ship,
-            "advertising": total_ad_cost, "gateway_fees": gateway_fees,
+            "advertising": total_ad_cost, "cod_handling_fee": cod_handling_fee, "gateway_fees": gateway_fees,
             "contribution_profit": contribution if net_sales_available else None,
             "other_expenses": other_expenses,
             "net_profit": net_profit if net_sales_available else None,
@@ -551,6 +594,7 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
                 {"label": "Forward Shipping", "amount": -forward, "type": "cost"},
                 {"label": "RTO Shipping", "amount": -rto_ship, "type": "cost"},
                 {"label": "Advertising (Total Ad Cost)", "amount": -total_ad_cost, "type": "cost"},
+                {"label": "COD Handling Fee", "amount": -cod_handling_fee, "type": "cost"},
                 {"label": "Payment Gateway Fees", "amount": -gateway_fees, "type": "cost"},
                 {"label": "Contribution Profit", "amount": (contribution if net_sales_available else None), "type": "subtotal"},
                 {"label": "Other Operating Expenses", "amount": -other_expenses, "type": "cost"},

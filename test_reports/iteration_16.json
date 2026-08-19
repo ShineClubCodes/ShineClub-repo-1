@@ -1,0 +1,81 @@
+{
+  "summary": "Iteration 16 — Verified COD handling fee (₹28,904.93, 679 shipments) is positively identified as shipments.cod_fee ← Shiprocket /shipments charges.cod_charges and deducted EXACTLY ONCE in Contribution. All backend arithmetic, field mapping, exclusions, shipping regression, and frontend UI (fin-codfee KPI, fin-waterfall, fin-financial-recon card with all 7 finrecon-* rows) verified end-to-end. Pytest 44/44 pass.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "verifications": {
+    "cod_handling_fee_identification": {
+      "profitability.cod_handling_fee": 28904.93,
+      "shipping.cod_charges.amount": 28904.93,
+      "cod.handling_fee.amount": 28904.93,
+      "cod.handling_fee.field": "shipments.cod_fee ← Shiprocket /shipments charges.cod_charges",
+      "shipments_charged": 679,
+      "match": "EXACT — all three sources equal"
+    },
+    "contribution_arithmetic": {
+      "net_sales": 759857.0,
+      "cogs": 105685,
+      "forward_shipping": 115362.67,
+      "rto_shipping": 16061.19,
+      "advertising": 192007,
+      "cod_handling_fee": 28904.93,
+      "gateway_fees": 0.0,
+      "expected_contribution": 301836.32,
+      "actual_contribution": 301836.32,
+      "match": true,
+      "contribution_without_cod": 330741.25,
+      "drop_due_to_cod": 28904.93,
+      "note": "Contribution dropped by EXACTLY the COD handling fee → deducted once, not double-counted."
+    },
+    "waterfall": {
+      "cod_line_count": 1,
+      "labels_in_order": ["Net Sales","COGS","Forward Shipping","RTO Shipping","Advertising (Total Ad Cost)","COD Handling Fee","Payment Gateway Fees","Contribution Profit","Other Operating Expenses","Net Profit"],
+      "cod_position": "Between Advertising and Payment Gateway Fees — as required"
+    },
+    "gross_customer_cod_separate": {
+      "amount": 234781.06,
+      "field": "orders.payment where is_cod=true",
+      "in_pl": "NOT an expense — revenue money-flow only",
+      "note": "Not subtracted anywhere in waterfall / contribution."
+    },
+    "shipping_total_excludes_cod": {
+      "forward": 115362.67, "rto": 16061.19, "total": 131423.86,
+      "reconciled": true, "difference_unreconciled": 0.0
+    },
+    "dashboard_regression_match": {"forward": 115362.67, "rto": 16061.19, "total": 131423.86, "matches_finance": true},
+    "exclusions": {"shiprocket_recharge": 500.0, "meta_recharge": 98541.0, "inventory_purchase": 53050.0, "operating_expenses_only": 3465.0},
+    "net_sales_source": {"method": "live_shopify_api", "amount": 759857.0},
+    "financial_reconciliation_fields_present": ["forward_freight","rto_freight","cod_collection","cod_handling_fee","shiprocket_recharge","meta_recharge","inventory_purchase"],
+    "frontend": {
+      "fin_codfee_kpi": "₹28,905 · '679 shipments' subtext ✓",
+      "fin_waterfall": "Contains COD Handling Fee, Contribution Profit, Net Profit ✓",
+      "fin_financial_recon_card": "All 7 finrecon-* rows rendered ✓",
+      "console_errors": "Only 401s from pre-auth resource fetches on initial nav; no post-login errors"
+    },
+    "pytest": {
+      "command": "cd /app/backend && python -m pytest tests/test_cod_fee.py tests/test_shipping_reconciliation.py tests/test_finance.py -q",
+      "result": "44 passed"
+    }
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_cod_fee.py",
+    "/app/backend/tests/test_shipping_reconciliation.py",
+    "/app/backend/tests/test_finance.py"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "finance.py is ~650 lines; consider splitting the report() builder into helpers (revenue, cogs, shipping, ads, expenses, waterfall) for readability. Non-blocking.",
+    "excluded_from_profit in profitability duplicates excluded_cash_movements at the report root — intentional convenience field, but worth a note in the schema doc."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (cookie auth) — read from /app/memory/test_credentials.md",
+  "seed_data_creation": "None — used live data",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "COD handling fee accounting is closed. Next work: any P&L changes must preserve (a) single COD line between Advertising and Gateway in waterfall, (b) shipping.total excluding COD, (c) gross customer COD (orders.payment is_cod) staying OUT of contribution, (d) financial_reconciliation.shiprocket_fields schema unchanged, (e) Shopify live_shopify_api as sole Net Sales source (no Shiprocket fallback).",
+  "rca of the issue": "Not a bug — verification-only iteration. Confirmed ₹28,905 = 679 shipments × avg ₹42.57 COD handling fee (charges.cod_charges) charged BY Shiprocket TO the merchant, deducted once in Contribution; contribution drop 330,741.25 → 301,836.32 = 28,904.93 exact."
+}

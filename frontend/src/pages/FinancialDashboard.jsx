@@ -243,6 +243,7 @@ export default function FinancialDashboard() {
             <KPI l="Forward Shipping" v={inr(r.shipping?.forward?.amount)} sub="Shiprocket /shipments · Shipment Date" testid="fin-forward" />
             <KPI l="RTO Shipping" v={inr(r.shipping?.rto?.amount)} sub="Σ RTO return freight · all shipments" testid="fin-rtoship" />
             <KPI l="Payment Gateway Fees" v={r.gateway_fees?.configured ? inr(r.gateway_fees?.amount) : NA} sub={r.gateway_fees?.configured ? "" : "Not configured"} testid="fin-gateway" />
+            <KPI l="COD Handling Fee" v={inr(r.cod?.handling_fee?.amount)} sub={`Shiprocket fee · ${r.cod?.handling_fee?.shipments_charged ?? 0} shipments`} testid="fin-codfee" />
             <KPI l="Other Expenses" v={inr(r.other_expenses?.amount)} sub="expense date" testid="fin-otherexp" />
             <KPI l="Contribution Profit" v={inr(p.contribution_profit)} accent testid="fin-contribution" />
             <KPI l="Net Profit" v={inr(p.net_profit)} accent testid="fin-netprofit" />
@@ -282,6 +283,32 @@ export default function FinancialDashboard() {
               {(r.shipping_reconciliation.warnings || []).map((w, i) => (
                 <div key={i} className="mt-2 flex items-start gap-1.5 text-xs text-amber-300"><TriangleAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" />{w.message}</div>
               ))}
+            </Card>
+          )}
+
+          {/* Financial Reconciliation / Data Quality — Shiprocket field mapping */}
+          {r.financial_reconciliation && (
+            <Card className="bg-[#141821] border-white/5 p-5" data-testid="fin-financial-recon">
+              <p className="text-sm font-medium text-slate-200 mb-1">Financial Reconciliation / Data Quality</p>
+              <p className="text-[11px] text-slate-500 mb-3">{r.financial_reconciliation.note} Exact Shiprocket field → financial treatment:</p>
+              <div className="overflow-x-auto"><Table>
+                <TableHeader><TableRow className="border-white/5 hover:bg-transparent">{["Item", "Shiprocket / source field", "Meaning", "Treatment in P&L", "Amount"].map((h) => <TableHead key={h} className="text-slate-400 text-xs">{h}</TableHead>)}</TableRow></TableHeader>
+                <TableBody>
+                  {Object.entries(r.financial_reconciliation.shiprocket_fields).map(([k, v]) => (
+                    <TableRow key={k} className="border-white/5 text-xs" data-testid={`finrecon-${k}`}>
+                      <TableCell className="text-slate-200 whitespace-nowrap">{k.replace(/_/g, " ")}</TableCell>
+                      <TableCell className="text-slate-400 font-mono text-[10px] max-w-[280px]">{v.field}</TableCell>
+                      <TableCell className="text-slate-400 max-w-[220px]">{v.meaning}</TableCell>
+                      <TableCell className={`max-w-[240px] ${String(v.in_pl).startsWith("EXCLUDED") || String(v.in_pl).startsWith("NOT") ? "text-slate-500" : "text-emerald-300"}`}>{v.in_pl}</TableCell>
+                      <TableCell className="tabular-nums text-slate-200">{inr(v.amount)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table></div>
+              <p className="text-[11px] text-slate-500 mt-3">Date basis — Shipping: <b className="text-slate-300">{r.financial_reconciliation.date_basis?.shipping}</b> · Orders/COGS/Payments: <b className="text-slate-300">{r.financial_reconciliation.date_basis?.orders_cogs_payments}</b> · Advertising: <b className="text-slate-300">{r.financial_reconciliation.date_basis?.advertising}</b> · Net Sales: <b className="text-slate-300">{r.financial_reconciliation.date_basis?.net_sales}</b>.</p>
+              {r.cod?.customer_collection && (
+                <p className="text-[11px] text-slate-500 mt-1">Gross COD collected from customers = <b className="text-slate-300">{inr(r.cod.customer_collection.amount)}</b> (received {inr(r.cod.customer_collection.received)} · pending {inr(r.cod.customer_collection.pending)}) — revenue money-flow, <b className="text-slate-300">not</b> an expense, never deducted.</p>
+              )}
             </Card>
           )}
 
