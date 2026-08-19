@@ -26,6 +26,7 @@ from reconciliation import reconciliation_router
 from shipment_population import population_router
 from sync_orchestrator import sync_all_router
 from ai_analyst import ai_router
+from shiprocket_billing import billing_router
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -76,6 +77,7 @@ api_router.include_router(reconciliation_router)
 api_router.include_router(population_router)
 api_router.include_router(sync_all_router)
 api_router.include_router(ai_router)
+api_router.include_router(billing_router)
 api_router.include_router(webhook_router)
 app.include_router(api_router)
 

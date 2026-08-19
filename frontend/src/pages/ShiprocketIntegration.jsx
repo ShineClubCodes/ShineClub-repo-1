@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { Loader2, Truck, Link2, Unlink, RefreshCw, CheckCircle2, Search, Copy, Download, ArrowUpDown, TriangleAlert } from "lucide-react";
+import BillingUploads from "@/pages/BillingUploads";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const LIVE = ["Pending", "Processing", "Pickup Pending", "Picked Up", "In Transit"];
@@ -147,6 +148,7 @@ export default function ShiprocketIntegration() {
 
       {connected && (
         <>
+          <BillingUploads />
           <div className="flex flex-wrap items-center gap-1.5">
             {[["all", "All time"], ["today", "Today"], ["week", "This Week"], ["month", "This Month"], ["last_month", "Last Month"]].map(([id, l]) => <Button key={id} size="sm" variant={rng === id ? "default" : "outline"} onClick={() => setRng(id)} className={rng === id ? "bg-amber-400 text-black" : "border-white/10 text-slate-300"} data-testid={`sr-range-${id}`}>{l}</Button>)}
             <div className="relative"><Search className="h-4 w-4 absolute left-2.5 top-2.5 text-slate-500" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Order ID, AWB, courier…" className="pl-8 w-56 bg-[#141821] border-white/10" data-testid="sr-search" /></div>

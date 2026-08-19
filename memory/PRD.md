@@ -348,3 +348,10 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - MOBILE RESPONSIVENESS: sidebar is now a slide-in drawer on <md (hamburger toggle 'mobile-nav-toggle', backdrop 'mobile-nav-backdrop', auto-closes on nav select); sticky glass header; responsive header/main padding (p-4 md:p-8). Desktop layout unchanged (md:static md:translate-x-0). KPI grids already stack (grid-cols responsive).
 - Verified via screenshots: Business Dashboard, Financial Engine, Products, AI Analyst, Meta Ads on desktop (1920) + mobile (390) — consistent premium look, compiles clean, no console errors, values unchanged.
 
+
+## Phase 25 — Shiprocket panel-only Billing Uploads (2026-06) — self-tested
+- NEW `shiprocket_billing.py` (router /api/shiprocket/billing): upload panel exports Shiprocket's API doesn't expose (Freight GST/tax invoice, COD remittance/settlement, passbook/statement ledger). POST /upload (multipart file + type), GET /uploads (+summary), DELETE /uploads/{id}. Parses CSV/XLSX with pandas + fuzzy column detection; idempotent (same type+filename replaces, different files accumulate); busts reconciliation_cache on change.
+- INTEGRATION (safe defaults, no double-count): freight_gst → get_freight_gst() summed and subtracted in finance.report as its OWN 'Freight GST (uploaded)' waterfall line reducing Contribution & Net Profit (0 when nothing uploaded). cod_remittance → cash/reconciliation only (exposed as profitability.cod_remitted_uploaded; does NOT change profit). passbook → stored reference + credit/debit/net summary only (freight debits already counted from /shipments — never re-added).
+- Frontend: `pages/BillingUploads.jsx` mounted on the Shiprocket page (when connected) — 3 upload tiles (billing-tile/input/upload-btn-{type}), summary (billing-summary), uploads list with delete (billing-upload-row/delete). Verified live: GST CSV parsed ₹630 → Contribution & Net Profit dropped exactly ₹630, freight_gst line = 630; COD file parsed ₹2,147 as cash-only (profit unchanged). Test uploads cleared afterward.
+- Self-tested via curl + browser screenshot (not testing_agent). server.py registers billing_router.
+

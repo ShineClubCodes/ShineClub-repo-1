@@ -529,7 +529,13 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     # COD HANDLING FEE — verified: shipments.cod_fee ← /shipments charges.cod_charges,
     # the per-shipment fee Shiprocket charges the merchant (NOT gross customer COD).
     cod_handling_fee = ship["cod_charges"] or 0.0
+    # Freight GST (uploaded from the Shiprocket panel — not in the API). A real shipping tax
+    # cost; reduces Contribution & Net Profit as its own labelled line. Zero if nothing uploaded.
+    import shiprocket_billing
+    freight_gst = await shiprocket_billing.get_freight_gst()
+    cod_remitted = await shiprocket_billing.get_cod_remitted()
     contribution = compute_contribution(ns_for_calc, cogs_total, forward, rto_ship, ad_spend_for_pl, cod_handling_fee, gateway_fees)
+    contribution = round(contribution - freight_gst, 2)
     net_profit = compute_net_profit(contribution, other_expenses)
 
     # gross COD collected FROM customers (revenue money-flow, NOT an expense) — kept separate
@@ -678,6 +684,8 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
             "net_sales": net_sales, "net_sales_available": net_sales_available,
             "cogs": cogs_total, "forward_shipping": forward, "rto_shipping": rto_ship,
             "advertising": total_ad_cost, "cod_handling_fee": cod_handling_fee, "gateway_fees": gateway_fees,
+            "freight_gst": freight_gst,
+            "cod_remitted_uploaded": cod_remitted,
             "contribution_profit": contribution if net_sales_available else None,
             "other_expenses": other_expenses,
             "net_profit": net_profit if net_sales_available else None,
@@ -690,6 +698,7 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
                 {"label": "Advertising (Total Ad Cost)", "amount": -total_ad_cost, "type": "cost"},
                 {"label": "COD Handling Fee", "amount": -cod_handling_fee, "type": "cost"},
                 {"label": "Payment Gateway Fees", "amount": -gateway_fees, "type": "cost"},
+                {"label": "Freight GST (uploaded)", "amount": -freight_gst, "type": "cost"},
                 {"label": "Contribution Profit", "amount": (contribution if net_sales_available else None), "type": "subtotal"},
                 {"label": "Other Operating Expenses", "amount": -other_expenses, "type": "cost"},
                 {"label": "Net Profit", "amount": (net_profit if net_sales_available else None), "type": "total"},
