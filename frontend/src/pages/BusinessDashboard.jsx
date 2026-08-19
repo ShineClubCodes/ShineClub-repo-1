@@ -180,8 +180,8 @@ export default function BusinessDashboard() {
             <Stat l="Total Shipping Cost" v={money(k.total_shipping)} na={!data?.shipping_available} testid="kpi-total_shipping" />
             <Stat l="RTO Shipping" v={money(k.rto_charge)} na={!data?.shipping_available} testid="kpi-rto_charge" />
             <Stat l="RTO Rate (of shipped)" v={pop?.population?.shipped_orders ? `${((pop.population.rto_orders / pop.population.shipped_orders) * 100).toFixed(1)}%` : (has ? `${(rto.rate || 0).toFixed(1)}%` : NA)} accent testid="kpi-rto_rate" />
-            <Stat l="Avg Order Value" v={money(k.aov)} testid="kpi-aov" />
-            <Stat l="Avg Quantity" v={has ? (k.avg_quantity ?? NA) : NA} testid="kpi-avg_quantity" />
+            <Stat l="AOV (Shipped)" v={pop?.population?.shipped_orders ? money((pop.sales.shipped_sales || 0) / pop.population.shipped_orders) : money(k.aov)} testid="kpi-aov" />
+            <Stat l="Delivered % (of shipped)" v={pop?.population?.shipped_orders ? `${((pop.population.delivered_orders / pop.population.shipped_orders) * 100).toFixed(1)}%` : NA} testid="kpi-delivered_pct" />
           </div>
 
           {/* AUTHORITATIVE Shiprocket shipment population — full dataset, not just matched orders */}

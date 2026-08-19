@@ -388,10 +388,15 @@ async def status(user=Depends(get_current_user)):
     base = os.environ["FRONTEND_URL"].rstrip("/")
     last_log = await db.sync_logs.find_one({"source_system": "shiprocket"}, sort=[("_id", -1)])
     order_count = await db.orders.count_documents({"source_system": "shiprocket"})
+    # AUTHORITATIVE shipment population (same dataset used by Order Reconciliation / Financials)
+    total_shipments = await db.shipments.count_documents({"source_system": "shiprocket"})
+    matched_shipments = await db.shipments.count_documents({"source_system": "shiprocket", "matched": True})
     log = {}
     if last_log:
         log = {k: last_log.get(k) for k in ("status", "records_processed", "records_created",
                                             "records_updated", "records_failed", "started_at", "finished_at")}
+    wt = cfg.get("webhook_token") or ""
+    masked = (wt[:3] + "•" * max(0, len(wt) - 6) + wt[-3:]) if len(wt) > 6 else ("•" * len(wt))
     return {
         "status": cfg.get("status", "not_connected"),
         "company_name": cfg.get("company_name"),
@@ -399,12 +404,29 @@ async def status(user=Depends(get_current_user)):
         "last_synced_at": cfg.get("last_synced_at"),
         "last_synced_at_ist": db_layer.to_ist(cfg.get("last_synced_at")) if cfg.get("last_synced_at") else None,
         "webhook_url": f"{base}/api/hooks/fulfilment",
-        "webhook_token": cfg.get("webhook_token"),
+        "webhook_token_masked": masked,          # secret masked — never expose the raw token in status
         "last_webhook_at": cfg.get("last_webhook_at"),
-        "order_count": order_count,
+        "order_count": order_count,               # Shopify-matched order subset (NOT the shipment population)
+        "matched_order_subset": order_count,
+        "total_shipments": total_shipments,       # authoritative population
+        "matched_shipments": matched_shipments,
+        "unmatched_shipments": total_shipments - matched_shipments,
+        "tracking_sync": cfg.get("tracking_sync") or {},
         "last_sync_log": log,
         "sync": cfg.get("sync") or {"running": False},
     }
+
+
+@shiprocket_router.post("/rotate-webhook-token")
+async def rotate_webhook_token(user=Depends(get_current_user)):
+    """Rotate the webhook security token (use if the old one was exposed). Returns the new token ONCE."""
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Shiprocket not connected")
+    new_token = base64.urlsafe_b64encode(os.urandom(24)).decode().rstrip("=")
+    await db.shiprocket_config.update_one({"_id": CONFIG_ID}, {"$set": {"webhook_token": new_token}})
+    return {"ok": True, "webhook_token": new_token,
+            "note": "Update this token in your Shiprocket panel webhook config. It will be masked hereafter."}
 
 
 @shiprocket_router.post("/disconnect")
@@ -583,6 +605,8 @@ async def _run_sync(incremental: bool):
     ch_stats = {}
     rto_count = 0
     orders_ok = shipments_ok = billing_ok = tracking_ok = True
+    track_fail = 0
+    tracking_total = 0
     try:
         params_base = {"per_page": 100, "sort": "ASC", "sort_by": "id"}
         if incremental and cfg.get("last_synced_at"):
@@ -639,7 +663,10 @@ async def _run_sync(incremental: bool):
             if enriched % 10 == 0:
                 await _set_progress(message=f"[4/5] RTO & tracking — {enriched}/{len(all_ids)}…")
         # tracking is best-effort (statuses also come from the authoritative /shipments);
-        # only flag it as a failed component if a large share of calls failed.
+        # only flag it as a failed component if a large share of calls failed. Tracking NEVER
+        # writes to the authoritative `shipments` collection, so a failure cannot corrupt the
+        # population/financials — worst case, matched-order status dates are slightly stale.
+        tracking_total = len(all_ids)
         if all_ids and track_fail > max(10, 0.25 * len(all_ids)):
             tracking_ok = False
         else:
@@ -660,6 +687,16 @@ async def _run_sync(incremental: bool):
     set_fields = {"status": "connected", "updated_at": now_iso()}
     if status_val in ("success", "partial"):
         set_fields["last_synced_at"] = now_iso()
+    # Persist tracking-sync health so the UI can show "stale" (last good data retained) rather
+    # than a scary hard failure. Authoritative status/population is unaffected either way.
+    set_fields["tracking_sync"] = {
+        "ok": tracking_ok, "failed_calls": track_fail, "total_calls": tracking_total,
+        "state": "ok" if tracking_ok else "stale",
+        "last_attempt_at": now_iso(),
+        "note": ("Tracking refresh incomplete — Shiprocket courier-track calls failed for a large share "
+                 "of shipments (rate-limit/endpoint). Last-known shipment statuses from /shipments are "
+                 "retained; nothing was overwritten with zeros.") if not tracking_ok else "Tracking refreshed.",
+    }
     await db.shiprocket_config.update_one({"_id": CONFIG_ID}, {"$set": set_fields})
 
     ship_n = ch_stats.get("shipments_processed", 0)
@@ -681,12 +718,13 @@ async def _run_sync(incremental: bool):
     if status_val == "failed":
         summary = f"Sync FAILED — {errors[0] if errors else 'unknown error'}"
     elif failed_components:
-        summary = (f"Full Sync PARTIAL — {total_orders_db} orders, {ship_n} shipments "
-                   f"({matched_n} matched), {rto_count} RTOs. Failed: {', '.join(failed_components)}. "
-                   f"Successful components remain updated.")
+        summary = (f"Full Sync PARTIAL — {ship_n} shipments ({matched_n} Shopify-matched, "
+                   f"{max(ship_n - matched_n, 0)} unmatched), {rto_count} RTOs. "
+                   f"Failed: {', '.join(failed_components)}. Successful components remain updated; "
+                   f"last-known data retained for failed ones.")
     else:
-        summary = (f"Full Sync Complete — {total_orders_db} orders, {ship_n} shipments "
-                   f"({matched_n} matched), {rto_count} RTOs, billing updated.")
+        summary = (f"Full Sync Complete — {ship_n} shipments ({matched_n} Shopify-matched, "
+                   f"{max(ship_n - matched_n, 0)} unmatched), {rto_count} RTOs, billing updated.")
     await _set_progress(running=False, finished=True, phase="done",
                         message=summary, components=components,
                         failed_components=failed_components, status=status_val)

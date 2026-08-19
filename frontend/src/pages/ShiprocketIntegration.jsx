@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { Loader2, Truck, Link2, Unlink, RefreshCw, CheckCircle2, Search, Copy, Download, ArrowUpDown } from "lucide-react";
+import { Loader2, Truck, Link2, Unlink, RefreshCw, CheckCircle2, Search, Copy, Download, ArrowUpDown, TriangleAlert } from "lucide-react";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const LIVE = ["Pending", "Processing", "Pickup Pending", "Picked Up", "In Transit"];
@@ -83,6 +83,7 @@ export default function ShiprocketIntegration() {
 
   const connect = useMutation({ mutationFn: async () => (await api.post("/shiprocket/connect", { email, password })).data, onSuccess: (d) => { toast.success(`Connected: ${d.company_name}`); setPassword(""); qc.invalidateQueries({ queryKey: ["sr-status"] }); }, onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)) });
   const sync = useMutation({ mutationFn: async () => (await api.post("/shiprocket/sync")).data, onSuccess: () => { toast.success("Sync started — importing all orders…"); qc.invalidateQueries({ queryKey: ["sr-status"] }); }, onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)) });
+  const rotateToken = useMutation({ mutationFn: async () => (await api.post("/shiprocket/rotate-webhook-token")).data, onSuccess: (d) => { toast.success("Token rotated — copy the new value into Shiprocket"); if (d?.webhook_token) { navigator.clipboard.writeText(d.webhook_token); toast.message("New token copied to clipboard"); } qc.invalidateQueries({ queryKey: ["sr-status"] }); }, onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)) });
   const syncCharges = useMutation({ mutationFn: async () => (await api.post("/shiprocket/sync-charges")).data, onSuccess: () => { toast.success("Refreshing actual billing charges from Shiprocket…"); qc.invalidateQueries({ queryKey: ["sr-status"] }); }, onError: (e) => toast.error(formatApiErrorDetail(e.response?.data?.detail)) });
   const disconnect = useMutation({ mutationFn: async () => (await api.post("/shiprocket/disconnect")).data, onSuccess: () => { toast.success("Disconnected"); qc.invalidateQueries({ queryKey: ["sr-status"] }); } });
 
@@ -113,7 +114,7 @@ export default function ShiprocketIntegration() {
         {connected ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-sm text-slate-300"><p>Account: <span className="text-slate-100 font-medium">{status.company_name || status.api_user}</span></p><p className="text-slate-500 mt-0.5">{status.order_count} orders · last synced {status.last_synced_at_ist || "never"}</p></div>
+              <div className="text-sm text-slate-300"><p>Account: <span className="text-slate-100 font-medium">{status.company_name || status.api_user}</span></p><p className="text-slate-500 mt-0.5" data-testid="sr-population-line"><b className="text-slate-300">{status.total_shipments ?? 0}</b> shipments · <b className="text-slate-400">{status.matched_shipments ?? status.matched_order_subset ?? 0}</b> Shopify-matched · <b className="text-slate-400">{status.unmatched_shipments ?? 0}</b> unmatched · last synced {status.last_synced_at_ist || "never"}</p></div>
               <div className="flex gap-2">
                 <Button onClick={() => sync.mutate()} disabled={sync.isPending || syncing} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="sr-sync">{syncing ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />} {syncing ? "Syncing…" : "Sync Now"}</Button>
                 <Button variant="outline" onClick={() => syncCharges.mutate()} disabled={syncCharges.isPending || syncing} className="border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10" data-testid="sr-sync-charges">{syncCharges.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />} Sync Billing</Button>
@@ -125,7 +126,13 @@ export default function ShiprocketIntegration() {
             <div className="text-xs text-slate-500 border-t border-white/5 pt-3">
               <p>Webhook URL (Shiprocket → Settings → API → Webhooks):</p>
               <div className="flex items-center gap-2 mt-1"><code className="bg-black/30 rounded px-2 py-1 text-slate-300 truncate max-w-md">{status.webhook_url}</code><Button size="sm" variant="ghost" onClick={() => { navigator.clipboard.writeText(status.webhook_url); toast.success("Copied"); }}><Copy className="h-3.5 w-3.5" /></Button></div>
-              <p className="mt-1">Security token (x-api-key): <code className="text-slate-400">{status.webhook_token}</code></p>
+              <p className="mt-1 flex items-center gap-2">Security token (x-api-key): <code className="text-slate-400" data-testid="sr-webhook-token-masked">{status.webhook_token_masked || "••••••"}</code>
+                <Button size="sm" variant="outline" className="h-6 border-red-500/30 text-red-300 text-[11px]" data-testid="sr-rotate-token" onClick={() => rotateToken.mutate()} disabled={rotateToken.isPending}>Rotate token</Button>
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">The token is stored server-side and masked here. If it was exposed, rotate it and update the new value in your Shiprocket webhook config.</p>
+              {status.tracking_sync?.state === "stale" && (
+                <p className="mt-2 text-[11px] text-amber-300 flex items-start gap-1.5" data-testid="sr-tracking-stale"><TriangleAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" />Tracking refresh incomplete ({status.tracking_sync.failed_calls}/{status.tracking_sync.total_calls} courier-track calls failed). Last-known shipment statuses are retained — authoritative counts (from /shipments) are unaffected. Re-run Sync Now to retry.</p>
+              )}
             </div>
           </div>
         ) : (

@@ -1,0 +1,157 @@
+{
+  "api_base": "https://profit-engine-271.preview.emergentagent.com/api",
+  "failures": [
+    {
+      "check": "dashboard still has legacy total_orders in API",
+      "details": {
+        "actual": 373,
+        "expected_authoritative_shipped": 781
+      }
+    },
+    {
+      "check": "dashboard RTO rate uses shipped denominator in API",
+      "details": {
+        "actual": 17.35,
+        "expected": 21.25
+      }
+    },
+    {
+      "check": "meta/dashboard business truth uses authoritative shipped orders",
+      "details": {
+        "orders": 373,
+        "net_revenue": 363840.06,
+        "source": "Shiprocket (authoritative orders/revenue)"
+      }
+    }
+  ],
+  "shiprocket_status_before": {
+    "total_shipments": 957,
+    "matched_shipments": 373,
+    "unmatched_shipments": 584,
+    "order_count": 373,
+    "webhook_token_masked": "Vgf\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022UmO",
+    "tracking_sync": {}
+  },
+  "population": {
+    "total_shipments": 957,
+    "shipped_orders": 781,
+    "delivered_orders": 524,
+    "rto_orders": 166,
+    "cancelled_before_dispatch": 145,
+    "unshipped_pending": 31,
+    "unmatched_shipments": 17
+  },
+  "finance_orders": {
+    "count": 781,
+    "shipped": 781,
+    "total_shipments": 957,
+    "quantity": 622,
+    "delivered": 524,
+    "cancelled": 145,
+    "rto": 166,
+    "pending_unshipped": 31,
+    "unmatched_shipments": 17,
+    "rto_pct": 21.25,
+    "delivered_pct": 67.09,
+    "matched_order_subset": 373,
+    "population_source": "Authoritative Shiprocket shipment population (same as Order Reconciliation)",
+    "date_basis": "Shipment Date (authoritative population)"
+  },
+  "finance_profitability": {
+    "net_sales": 733934.0,
+    "net_sales_available": true,
+    "cogs": 111295.0,
+    "forward_shipping": 115810.77,
+    "rto_shipping": 16288.19,
+    "advertising": 192006.89,
+    "cod_handling_fee": 29040.26,
+    "gateway_fees": 0,
+    "contribution_profit": 269492.89,
+    "other_expenses": 35428.0,
+    "net_profit": 234064.89,
+    "net_profit_note": null,
+    "waterfall": [
+      {
+        "label": "Net Sales",
+        "amount": 733934.0,
+        "type": "start"
+      },
+      {
+        "label": "COGS",
+        "amount": -111295.0,
+        "type": "cost"
+      },
+      {
+        "label": "Forward Shipping",
+        "amount": -115810.77,
+        "type": "cost"
+      },
+      {
+        "label": "RTO Shipping",
+        "amount": -16288.19,
+        "type": "cost"
+      },
+      {
+        "label": "Advertising (Total Ad Cost)",
+        "amount": -192006.89,
+        "type": "cost"
+      },
+      {
+        "label": "COD Handling Fee",
+        "amount": -29040.26,
+        "type": "cost"
+      },
+      {
+        "label": "Payment Gateway Fees",
+        "amount": 0,
+        "type": "cost"
+      },
+      {
+        "label": "Contribution Profit",
+        "amount": 269492.89,
+        "type": "subtotal"
+      },
+      {
+        "label": "Other Operating Expenses",
+        "amount": -35428.0,
+        "type": "cost"
+      },
+      {
+        "label": "Net Profit",
+        "amount": 234064.89,
+        "type": "total"
+      }
+    ],
+    "excluded_from_profit": {
+      "inventory": 172490.0,
+      "shipping": 90549.0,
+      "meta": 113041.0,
+      "transfer": 11000.0
+    }
+  },
+  "dashboard_kpis_subset": {
+    "total_orders": 373,
+    "rto_rate": 17.35,
+    "ooe": 35428.0
+  },
+  "meta_status_subset": {
+    "needs_reauth": false,
+    "token_alert": null,
+    "last_sync_error": null,
+    "insight_count": 227
+  },
+  "meta_dashboard_shiprocket_ref": {
+    "orders": 373,
+    "net_revenue": 363840.06,
+    "source": "Shiprocket (authoritative orders/revenue)"
+  },
+  "db_counts": {
+    "total": 957,
+    "matched": 373,
+    "delivered": 524,
+    "rto": 166,
+    "cancelled": 145,
+    "orders_subset": 373,
+    "meta_insights": 227
+  }
+}

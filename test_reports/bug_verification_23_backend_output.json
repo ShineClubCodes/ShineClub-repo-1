@@ -1,0 +1,78 @@
+{
+  "ok": true,
+  "results": {
+    "api_base": "https://profit-engine-271.preview.emergentagent.com",
+    "dashboard": {
+      "kpis": {
+        "aov": 939.74,
+        "delivered_rate": 67.09,
+        "rto_orders": 166,
+        "rto_rate": 21.25,
+        "shipped_orders": 781,
+        "total_orders": 781,
+        "total_shipments": 957
+      },
+      "rto": {
+        "rate": 21.25,
+        "total": 166,
+        "total_orders": 781
+      }
+    },
+    "finance_report": {
+      "aov": 939.74,
+      "cpa": 208.35,
+      "net_profit": 234064.89,
+      "net_sales": 733934.0,
+      "orders": {
+        "cancelled": 145,
+        "count": 781,
+        "date_basis": "Shipment Date (authoritative population)",
+        "delivered": 524,
+        "delivered_pct": 67.09,
+        "matched_order_subset": 373,
+        "pending_unshipped": 31,
+        "population_source": "Authoritative Shiprocket shipment population (same as Order Reconciliation)",
+        "quantity": 622,
+        "rto": 166,
+        "rto_pct": 21.25,
+        "shipped": 781,
+        "total_shipments": 957,
+        "unmatched_shipments": 17
+      },
+      "other_expenses": 35428.0
+    },
+    "meta_dashboard": {
+      "cac": 245.85,
+      "series_len": 102,
+      "shiprocket_ref": {
+        "net_revenue": 733934.0,
+        "orders": 781,
+        "source": "Authoritative Shiprocket shipment population \u2014 Shipped Orders & Shipped Sales"
+      },
+      "true_roas": 3.82
+    },
+    "meta_status": {
+      "insight_count": 227,
+      "last_sync_error": null,
+      "needs_reauth": true,
+      "status": "connected",
+      "token_alert": "expired"
+    },
+    "population_summary": {
+      "cancelled_before_dispatch": 145,
+      "delivered_orders": 524,
+      "rto_orders": 166,
+      "shipped_orders": 781,
+      "total_shipments": 957,
+      "unmatched_shipments": 17,
+      "unshipped_pending": 31
+    },
+    "shiprocket_status": {
+      "matched_shipments": 373,
+      "total_shipments": 957,
+      "tracking_sync": {},
+      "unmatched_shipments": 584,
+      "webhook_token_masked": "mzj\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u20220WH"
+    }
+  }
+}

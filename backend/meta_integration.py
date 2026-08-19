@@ -133,6 +133,8 @@ async def connect(payload: dict = Body(...), user=Depends(get_current_user)):
         "tax_rate": (await _get_config() or {}).get("tax_rate", 18.0),
         "connected_at": now_iso(), "updated_at": now_iso(),
     }}, upsert=True)
+    # connect resets any prior expired/reauth flags
+    await db.meta_config.update_one({"_id": CONFIG_ID}, {"$set": {"needs_reauth": False, "token_status": "active", "last_sync_error": None}})
     return {"status": "connected", "account_name": data.get("name"), "currency": data.get("currency")}
 
 
@@ -151,10 +153,22 @@ async def status(user=Depends(get_current_user)):
             token_alert = "expired"
         elif token_days <= 7:
             token_alert = "expiring_soon"
+    needs_reauth = bool(cfg.get("needs_reauth")) or token_alert == "expired"
+    # Also derive from the last persisted sync error/message (so an already-failed expired-token
+    # sync surfaces the reconnect state without needing another sync attempt).
+    _sync = cfg.get("sync") or {}
+    _msg = f"{cfg.get('last_sync_error') or ''} {_sync.get('message') or ''}".lower()
+    if _sync.get("status") == "failed" and any(w in _msg for w in (
+            "access token", "session has expired", "oauthexception", "expired", "code\": 190")):
+        needs_reauth = True
+    if needs_reauth and not token_alert:
+        token_alert = "expired"
     return {"status": cfg.get("status", "not_connected"), "account_name": cfg.get("account_name"),
             "ad_account_id": cfg.get("ad_account_id"), "currency": cfg.get("currency"),
             "tax_rate": cfg.get("tax_rate", 18.0), "last_synced_at": cfg.get("last_synced_at"),
             "insight_count": n, "sync": cfg.get("sync") or {"running": False},
+            "needs_reauth": needs_reauth, "token_status": cfg.get("token_status"),
+            "last_sync_error": cfg.get("last_sync_error"),
             "token_expires_at": exp, "token_days_left": token_days, "token_alert": token_alert}
 
 
@@ -224,6 +238,17 @@ async def _run_sync():
     set_fields = {"status": "connected", "updated_at": now_iso()}
     if status_val in ("success", "partial"):
         set_fields["last_synced_at"] = now_iso()
+        set_fields["needs_reauth"] = False
+        set_fields["last_sync_error"] = None
+    else:
+        # Detect an expired/invalid access token → surface a clear "Reconnect Meta" state.
+        # Historical Meta insights are NEVER deleted (idempotent upsert), so they are preserved.
+        emsg = (errors[0] if errors else "").lower()
+        if any(w in emsg for w in ("access token", "session has expired", "oauthexception",
+                                   "expired", "code\": 190", "error validating access token")):
+            set_fields["needs_reauth"] = True
+            set_fields["token_status"] = "expired"
+        set_fields["last_sync_error"] = (errors[0] if errors else "unknown error")
     await db.meta_config.update_one({"_id": CONFIG_ID}, {"$set": set_fields})
     total = await db.meta_insights.count_documents({"source_system": "meta_ads"})
     if status_val == "failed":
@@ -306,13 +331,12 @@ async def dashboard(start: str = None, end: str = None, user=Depends(get_current
         out = [{"id": k[0], "name": k[1] or "—", **agg(v)} for k, v in g.items()]
         return sorted(out, key=lambda x: -x["spend"])[:100]
 
-    # Shiprocket order/revenue for CAC & True ROAS (kept SEPARATE + labelled)
-    sr_orders = await db.orders.count_documents(
-        {"source_system": "shiprocket", "order_date": {"$gte": s.isoformat(), "$lt": (e + timedelta(days=1)).isoformat()}})
-    sr_rev_rows = await db.orders.find(
-        {"source_system": "shiprocket", "order_date": {"$gte": s.isoformat(), "$lt": (e + timedelta(days=1)).isoformat()}},
-        {"net_revenue": 1}).to_list(200000)
-    sr_revenue = round(sum(o.get("net_revenue") or 0 for o in sr_rev_rows), 2)
+    # Shipped orders/revenue for CAC & True ROAS — AUTHORITATIVE shipment population
+    # (same source as Order Reconciliation / Financials), NOT the old 373 matched-order subset.
+    from shipment_population import get_shipped_sales
+    _ss = await get_shipped_sales(s.isoformat(), e.isoformat())
+    sr_orders = int((_ss.get("population") or {}).get("shipped_orders") or 0)
+    sr_revenue = round(_ss.get("shipped_sales") or 0, 2)
 
     daily = defaultdict(float)
     for r in rows:
@@ -335,9 +359,9 @@ async def dashboard(start: str = None, end: str = None, user=Depends(get_current
                             "purchase_value": round(sum(r["purchase_value"] for r in rows), 2),
                             "source": "Meta-attributed (pixel/CAPI) — NOT Shiprocket orders"},
         "shiprocket_ref": {"orders": sr_orders, "net_revenue": sr_revenue,
-                           "source": "Shiprocket (authoritative orders/revenue)"},
+                           "source": "Authoritative Shiprocket shipment population — Shipped Orders & Shipped Sales"},
         "cac": round(total_ad_cost / sr_orders, 2) if sr_orders else None,
         "true_roas": round(sr_revenue / total_ad_cost, 2) if total_ad_cost else None,
         "note": "Base Ad Spend imported from Meta. Total Ad Cost = Base + %.0f%% tax (configurable). "
-                "CAC & True ROAS use Total Ad Cost against Shiprocket orders/revenue (separate source)." % tax_rate,
+                "CAC & True ROAS use Total Ad Cost against authoritative Shipped Orders / Shipped Sales." % tax_rate,
     }

@@ -1,0 +1,39 @@
+{
+  "verdict": "fixed",
+  "user_reported_bug": "The Business Dashboard and integrations still show stale metrics/sync errors: Business Dashboard reflected the old 373-order population (Total Orders, RTO %, AOV) instead of the authoritative Shiprocket shipment population (957 total / 781 shipped / 524 delivered / 166 RTO). The Shiprocket page showed '373 orders'. Shiprocket sync reports 'Failed components: tracking'. Meta Ads sync reports '400: Error validating access token: Session has expired' with no reconnect flow. A webhook token was exposed. RTO rate was wrong. Fix data architecture globally so every dashboard uses ONE authoritative population; RTO stays inside Shipped; failed tracking must not corrupt good data; expired Meta token must show reconnect state + preserve historical spend; secrets masked.",
+  "summary": "No relevant testing skill found. Focused verification covered the reported stale-metric/auth-token/security regression only: authenticated backend APIs, Business Dashboard UI, Meta Ads UI, Shiprocket UI, and Financial Dashboard regression. All checked endpoints/selectors now use the authoritative Shiprocket population; Meta expired-token reconnect state is visible while 227 historical insights remain; Shiprocket token is masked and the rotate button is present. No live external sync/reconnect/rotate actions were triggered.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/test_reports/bug_verification_23_backend.py",
+    "/app/test_reports/bug_verification_23_backend_output.json",
+    "/app/test_reports/bug_verification_23_frontend_playwright.py",
+    "/app/test_reports/bug_verification_23.json",
+    "/app/test_reports/iteration_23.json"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [],
+  "updated_files": [
+    "/app/test_reports/bug_verification_23_backend.py",
+    "/app/test_reports/bug_verification_23_backend_output.json",
+    "/app/test_reports/bug_verification_23_frontend_playwright.py",
+    "/app/test_reports/bug_verification_23.json",
+    "/app/test_reports/iteration_23.json"
+  ],
+  "success_rate": {
+    "backend": "100%",
+    "frontend": "100%"
+  },
+  "seed_data_creation": "None. Used existing connected Shiprocket/Meta/finance data and the provided admin credentials.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Iteration 23 focused retest passed. Backend evidence: /api/dashboard returned 781 shipped/957 total shipments/166 RTO/rto_rate 21.25/aov 939.74; /api/meta/dashboard returned shiprocket_ref.orders 781, net_revenue 733934, cac 245.85, true_roas 3.82; /api/meta/status returned needs_reauth true, token_alert expired, insight_count 227; /api/shiprocket/status returned 957/373/584 and only webhook_token_masked; /api/finance/report and /api/recon/population/summary matched expected regression values. Frontend evidence: data-testid selectors kpi-total_orders, rto-total-orders, rto-rate, rc-rate, rc-count, meta-reauth-banner, meta-truth-card, sr-population-line, sr-webhook-token-masked, sr-rotate-token, fin-cpa, fin-aov all displayed expected values. No external syncs were triggered.",
+  "rca_of_the_issue": "The prior regression was stale consumers using the 373 matched-order subset and not deriving Meta reauth from persisted expired-token sync state. Current runtime evidence shows those consumers now read the authoritative shipment population and preserve historical Meta insight data while surfacing the reconnect flow. Tracking_sync is status-only and not corrupting shipment counts. Webhook token is not exposed by the status API or UI. No mocked APIs were used."
+}

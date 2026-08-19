@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
-import { Loader2, RefreshCw, Unlink, Info, Facebook, TrendingUp } from "lucide-react";
+import { Loader2, RefreshCw, Unlink, Info, Facebook, TrendingUp, TriangleAlert } from "lucide-react";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const inr2 = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(n || 0);
@@ -76,6 +76,7 @@ export default function MetaAds() {
   }, [syncing, qc]);
 
   const connect = useMutation({ mutationFn: async () => (await api.post("/meta/connect", { ad_account_id: acc, access_token: token })).data, onSuccess: (d) => { toast.success(`Connected — ${d.account_name}`); setToken(""); qc.invalidateQueries({ queryKey: ["meta-status"] }); }, onError: (e) => toast.error(e.response?.data?.detail || "Connect failed") });
+  const reconnect = useMutation({ mutationFn: async () => { await api.post("/meta/connect", { ad_account_id: acc || status?.ad_account_id, access_token: token }); return (await api.post("/meta/sync")).data; }, onSuccess: () => { toast.success("Reconnected — fresh Meta sync started"); setToken(""); qc.invalidateQueries({ queryKey: ["meta-status"] }); }, onError: (e) => toast.error(e.response?.data?.detail || "Reconnect failed") });
   const sync = useMutation({ mutationFn: async () => (await api.post("/meta/sync")).data, onSuccess: () => { toast.success("Meta Ads sync started…"); qc.invalidateQueries({ queryKey: ["meta-status"] }); }, onError: (e) => toast.error(e.response?.data?.detail || "Sync failed") });
   const disconnect = useMutation({ mutationFn: async () => (await api.post("/meta/disconnect")).data, onSuccess: () => { toast.success("Disconnected"); qc.invalidateQueries({ queryKey: ["meta-status"] }); } });
   const saveTax = useMutation({ mutationFn: async () => (await api.post("/meta/settings", { tax_rate: parseFloat(taxInput) })).data, onSuccess: (d) => { toast.success(`Tax rate set to ${d.tax_rate}%`); qc.invalidateQueries({ queryKey: ["meta-status"] }); qc.invalidateQueries({ queryKey: ["meta-dashboard"] }); }, onError: (e) => toast.error(e.response?.data?.detail || "Failed") });
@@ -103,6 +104,18 @@ export default function MetaAds() {
         </Card>
       ) : (
         <>
+          {(status?.needs_reauth || status?.token_alert === "expired") && (
+            <div className="flex items-start gap-2 rounded-lg border border-red-500/25 bg-red-500/[0.08] text-red-200 px-4 py-3 text-sm" data-testid="meta-reauth-banner">
+              <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0" />
+              <div>
+                <b>Reconnect Meta required</b> — the access token has expired ({status?.last_sync_error || "Session has expired"}). Your previously synced Meta spend is <b>preserved</b> and still powers CAC/ROAS/profit. Paste a fresh access token below and click Reconnect — a fresh sync runs automatically and all dashboards update.
+                <div className="flex flex-wrap gap-2 items-center mt-2">
+                  <Input placeholder="New access token" value={token} onChange={(e) => setToken(e.target.value)} className="h-8 w-72 bg-[#0f1219] border-white/10 text-xs" data-testid="meta-reauth-token" />
+                  <Button size="sm" onClick={() => reconnect.mutate()} disabled={reconnect.isPending} className="h-8 bg-blue-500 text-white" data-testid="meta-reconnect-btn">{reconnect.isPending ? "Reconnecting…" : "Reconnect & Sync"}</Button>
+                </div>
+              </div>
+            </div>
+          )}
           <Card className="bg-[#141821] border-white/5 p-5" data-testid="meta-connected-card">
             <div className="flex flex-wrap items-center gap-3">
               <Badge variant="outline" className="bg-emerald-500/15 text-emerald-300 border-emerald-500/25">Connected</Badge>

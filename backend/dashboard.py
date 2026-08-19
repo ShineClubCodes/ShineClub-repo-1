@@ -15,6 +15,7 @@ from auth import get_current_user
 from shiprocket_integration import RTO_STATUSES
 from shipping import compute_shipping
 import expense_classification as exp_cls
+from shipment_population import get_shipped_sales
 
 dashboard_router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -182,6 +183,27 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
     has_orders = len(orders) > 0
     sm = await _shipment_metrics(start, end)   # authoritative logistics/cost/RTO
 
+    # AUTHORITATIVE order/shipment population — the SAME service as Order Reconciliation &
+    # the Financial Dashboard. Drives ALL user-facing order/shipment counts, RTO% and denominators.
+    _ss = await get_shipped_sales(start.isoformat(), end.isoformat())
+    _pop = _ss.get("population") or {}
+    pop_total_shipments = int(_pop.get("total_shipments") or 0)
+    pop_shipped = int(_pop.get("shipped_orders") or 0)
+    pop_delivered = int(_pop.get("delivered_orders") or 0)
+    pop_rto = int(_pop.get("rto_orders") or 0)
+    pop_cancelled = int(_pop.get("cancelled_before_dispatch") or 0)
+    pop_pending = int(_pop.get("unshipped_pending") or 0)
+    pop_unmatched = int(_pop.get("unmatched_shipments") or 0)
+    pop_shipped_sales = round(_ss.get("shipped_sales") or 0, 2)
+    # RTO rate = RTO ÷ Shipped (NOT ÷ total shipments and NOT ÷ 373). RTO stays inside Shipped.
+    pop_rto_rate = round(pop_rto / pop_shipped * 100, 2) if pop_shipped else 0.0
+    pop_delivered_rate = round(pop_delivered / pop_shipped * 100, 2) if pop_shipped else 0.0
+    # Override the shipment-metrics RTO card so every dashboard shows the SAME RTO count/rate.
+    sm["rto"]["total_orders"] = pop_shipped
+    sm["rto"]["total"] = pop_rto
+    sm["rto"]["rate"] = pop_rto_rate
+
+    matched_order_subset = len(orders)   # Shopify-matched subset (revenue/COGS/payment detail only)
     total_orders = len(orders)
     total_quantity = sum(int(o.get("quantity") or 0) for o in orders)
     gross_revenue = round(sum(o.get("subtotal") or o.get("payment") or 0 for o in orders), 2)
@@ -255,16 +277,29 @@ async def get_dashboard(start: date, end: date, threshold: float = 20.0) -> dict
     ad_spend, exp_ship, product_cost = cat(AD_CAT), cat(SHIP_CAT), cat(COGS_CAT)
 
     kpis = {
-        # executive
-        "total_orders": total_orders if has_orders else None,
+        # executive — AUTHORITATIVE shipment population (same source as Order Reconciliation & Financials)
+        "total_orders": pop_shipped,                 # = Shipped Orders (dispatched, incl. RTO)
+        "shipped_orders": pop_shipped,
+        "total_shipments": pop_total_shipments,
+        "delivered_orders": pop_delivered,
+        "rto_orders": pop_rto,
+        "cancelled_before_dispatch": pop_cancelled,
+        "pending_unshipped": pop_pending,
+        "unmatched_shipments": pop_unmatched,
+        "rto_rate": pop_rto_rate,
+        "delivered_rate": pop_delivered_rate,
+        "matched_order_subset": matched_order_subset,
         "total_quantity": total_quantity if has_orders else None,
         "gross_revenue": gross_revenue if has_orders else None,
         "total_discounts": total_discounts if has_orders else None,
         "net_revenue": net_revenue if has_orders else None,
+        "shipped_sales": pop_shipped_sales,
         "total_order_value": total_payment if has_orders else None,
         "money_received": round(money_received, 2) if has_orders else None,
         "money_to_be_received": round(money_pending, 2) if has_orders else None,
-        "aov": aov,
+        # AOV (Shipped) = authoritative Shipped Sales ÷ Shipped Orders
+        "aov": round(pop_shipped_sales / pop_shipped, 2) if pop_shipped else aov,
+        "aov_matched_subset": aov,
         "avg_quantity": avg_qty,
         # revenue by status
         "revenue_delivered": round(rev_by_status["delivered"], 2) if has_orders else None,
