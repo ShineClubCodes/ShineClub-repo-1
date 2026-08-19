@@ -358,6 +358,12 @@ async def map_product(product_key: str, payload: dict = Body(...), user=Depends(
     return {"ok": True, "merged": sources, "into": target}
 
 
+@finance_router.get("/products/suggested-merges")
+async def suggested_merges(user=Depends(get_current_user)):
+    """Likely-duplicate products to review (never auto-merged)."""
+    return await cogs_engine.suggest_merges()
+
+
 @finance_router.post("/products/{product_key}/unmerge")
 async def unmerge_product(product_key: str, user=Depends(get_current_user)):
     """Undo merges into this canonical product (removes its aliases)."""

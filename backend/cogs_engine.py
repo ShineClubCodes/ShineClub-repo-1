@@ -342,6 +342,52 @@ async def product_analytics(start, end):
 
 
 # --------------------------------------------------------------------------- #
+async def suggest_merges():
+    """Propose likely-duplicate products for the merchant to APPROVE (never auto-merge).
+    Heuristic: normalized-name token overlap + shared product keyword. Returns pairs with a
+    reason + confidence; the user confirms each. Excludes already-merged aliases."""
+    prods = await db.products.find({}).to_list(20000)
+    def toks(p):
+        names = [p.get("name"), p.get("discovered_name")] + list(p.get("name_variants") or [])
+        s = set()
+        for n in names:
+            for t in re.findall(r"[a-z0-9]+", (n or "").lower()):
+                if len(t) >= 3 or t.isdigit():
+                    s.add(t)
+        return s
+    tk = {p["_id"]: toks(p) for p in prods}
+    suggestions = []
+    seen = set()
+    for i, a in enumerate(prods):
+        for b in prods[i + 1:]:
+            ka, kb = a["_id"], b["_id"]
+            ta, tb = tk[ka], tk[kb]
+            if not ta or not tb:
+                continue
+            inter = ta & tb
+            union = ta | tb
+            jac = len(inter) / len(union) if union else 0
+            shared_kw = inter & {"microfiber", "twisted", "loop", "gsm", "1200", "shampoo", "duster", "wash"}
+            if jac >= 0.5 or (len(shared_kw) >= 2):
+                pair = tuple(sorted([ka, kb]))
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                # suggest merging the lower-units / COGS-missing one INTO the richer one
+                src, tgt = (b, a) if (a.get("units_sold", 0) >= b.get("units_sold", 0)) else (a, b)
+                suggestions.append({
+                    "source": src["_id"], "source_name": src.get("name"),
+                    "target": tgt["_id"], "target_name": tgt.get("name"),
+                    "shared_terms": sorted(inter)[:8],
+                    "confidence": round(jac, 2),
+                    "reason": f"Names share {sorted(shared_kw) or sorted(inter)[:3]} (similarity {round(jac*100)}%)",
+                })
+    suggestions.sort(key=lambda x: -x["confidence"])
+    return {"suggestions": suggestions, "count": len(suggestions),
+            "note": "Suggestions only — approve each merge manually. Nothing is auto-merged (e.g. a combo "
+                    "sharing a name with a component stays separate unless you confirm)."}
+
+
 async def get_cogs_for_period(start, end):
     """Authoritative COGS for the profit engine. Aggregated over the SAME shipped,
     de-duplicated shipment population as Shipped Sales (no double count). Snapshot-based

@@ -1,0 +1,33 @@
+{
+  "summary": "Iteration 27 — Tested SUGGESTED MERGES (finance) + AI Business Analyst (facts, chat, honesty, multi-turn) end-to-end. 11/11 pytest backend tests pass; frontend Products page shows the 500<->1500 Twisted Loop proposal with Merge/Keep separate buttons (not clicked per instructions), and AI Analyst page returns a fully grounded, honesty-flagged answer for break-even CPA (₹505.14) matching the fact pack. Grounding verified: AI numbers come from GET /api/ai/analyst/facts; no auto-merge happens on GET /suggested-merges (product count stays at 5).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard (charts)", "issues": ["Recurring console warning: Recharts container width(-1)/height(-1) — non-blocking, but indicates ResponsiveContainer parent lacks a bounded size on initial render."]},
+      {"screen": "Products sidebar", "issues": ["'Products' link appears twice in the left nav (primary nav-products + a duplicate under a secondary section). Minor UX polish item."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_ai_and_merges_iter27.py",
+    "/app/test_reports/pytest/iter27_results.xml"
+  ],
+  "action_items": [
+    "No functional fixes required. Optional: (a) suppress Recharts width/height console warnings by ensuring the parent has a min-height on first paint; (b) de-dup the sidebar 'Products' entry if it's not intentional."
+  ],
+  "critical_code_review_comments": [
+    "ai_analyst.py hard-codes model 'gpt-5.4' — verify model id exists in emergentintegrations; if it changes, chat will 502.",
+    "build_fact_pack() runs 4 finance.report() + 2 product_analytics() + 1 meta dashboard sequentially on every /chat call — adds latency to every AI turn. Consider caching the fact pack for a short TTL (e.g. 60s) per user.",
+    "cogs_engine.suggest_merges keyword list is small and English-specific ({microfiber, twisted, loop, gsm, 1200, shampoo, duster, wash}); extend or make configurable if catalog grows.",
+    "ai_analyst.chat stores facts_snapshot into ai_chats on every message — DB row can be ~10KB each; add TTL index or prune."
+  ],
+  "updated_files": ["/app/backend/tests/test_ai_and_merges_iter27.py"],
+  "success_rate": {"backend": "100% (11/11)", "frontend": "100% (all critical selectors and grounded AI answer verified)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026",
+  "seed_data_creation": "None. No mutations performed (Merge button NOT clicked per instructions; dismiss also skipped to preserve suggestion state).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend regression file: /app/backend/tests/test_ai_and_merges_iter27.py — reuse for future AI/merges regression. Fact-pack this-month values seen: net_sales_shipped present, shipped_orders>0, break_even_cpa≈505.14, cogs_complete=false (1 missing order — ShineClub GlideWash), gateway_configured=false. Suggested merge count=1 (500<->1500). Do NOT click Merge on that pair — merchant wants separation. Live data drifts, so tests avoid exact-rupee equality on top-line KPIs and instead assert grounding (numbers in AI answer match facts) and range (total_cogs 180k-210k).",
+  "rca_of_the_issue": "Only one test needed tweak during setup: /api/finance/report defaults to a full-year window while /api/dashboard defaults to a 30-day window, so a naive equality check compared different periods. Fixed by querying /finance/report with dashboard's start/end and confirming rep.cogs.amount == kpis.cogs (both 90059.0 on same range)."
+}

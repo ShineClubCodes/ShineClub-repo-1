@@ -62,6 +62,17 @@ export default function Products() {
 
   const { data, isLoading } = useQuery({ queryKey: ["products", search, sort], queryFn: async () => (await api.get("/finance/products", { params: { search: search || undefined, sort } })).data });
   const { data: dq } = useQuery({ queryKey: ["products-dq"], queryFn: async () => (await api.get("/finance/products/data-quality")).data });
+  const { data: suggestions } = useQuery({ queryKey: ["products-suggested"], queryFn: async () => (await api.get("/finance/products/suggested-merges")).data });
+
+  const applySuggested = useMutation({
+    mutationFn: async ({ source, target }) => (await api.post(`/finance/products/${encodeURIComponent(target)}/map`, { source_key: source, action: "merge" })).data,
+    onSuccess: () => { toast.success("Products merged"); qc.invalidateQueries(); },
+    onError: (e) => toast.error(e.response?.data?.detail || "Merge failed"),
+  });
+  const dismissSuggested = useMutation({
+    mutationFn: async (key) => (await api.post(`/finance/products/${encodeURIComponent(key)}/map`, { action: "resolve_conflict" })).data,
+    onSuccess: () => { toast.success("Dismissed"); qc.invalidateQueries(); },
+  });
 
   const save = useMutation({
     mutationFn: async () => (await api.post("/finance/cogs", { sku: editing.sku || editing.product_id, product_name: name, unit_cogs: cogs === "" ? null : parseFloat(cogs), effective_date: effDate || undefined })).data,
@@ -114,6 +125,29 @@ export default function Products() {
         <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-4 py-2.5 text-sm text-amber-200" data-testid="products-missing-banner">
           <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0" /> COGS incomplete — {s.missing_cogs} product(s) / {s.units_missing_cogs} unit(s) have no manual cost. These are NOT ₹0; the shipments still count fully in sales/RTO/population — only the COGS component is flagged.
         </div>
+      )}
+
+      {/* Suggested merges — proposals only, never auto-merged */}
+      {suggestions?.count > 0 && (
+        <Card className="bg-blue-500/[0.06] border-blue-500/20 p-4" data-testid="products-suggested-merges">
+          <div className="flex items-center gap-2 mb-2">
+            <GitMerge className="h-4 w-4 text-blue-300" />
+            <p className="text-sm font-medium text-slate-200">Suggested merges ({suggestions.count})</p>
+            <span className="text-[11px] text-slate-500">Proposals only — review each. Nothing is auto-merged.</span>
+          </div>
+          <div className="space-y-2">
+            {suggestions.suggestions.slice(0, 6).map((sg, i) => (
+              <div key={i} className="flex items-center gap-2 text-xs bg-[#0f1219] rounded-lg px-3 py-2" data-testid={`suggested-merge-${i}`}>
+                <span className="text-slate-300 truncate">Merge <b>{sg.source_name}</b> → <b>{sg.target_name}</b></span>
+                <span className="text-slate-500 hidden sm:inline">· {sg.reason}</span>
+                <div className="ml-auto flex gap-1.5 shrink-0">
+                  <Button size="sm" className="h-6 px-2 bg-blue-500 text-white hover:bg-blue-400 text-[11px]" onClick={() => applySuggested.mutate({ source: sg.source, target: sg.target })} disabled={applySuggested.isPending} data-testid={`suggested-merge-apply-${i}`}>Merge</Button>
+                  <Button size="sm" variant="outline" className="h-6 px-2 border-white/10 text-slate-400 text-[11px]" onClick={() => dismissSuggested.mutate(sg.source)} data-testid={`suggested-merge-dismiss-${i}`}>Keep separate</Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
       )}
 
       {/* COGS Data Quality */}

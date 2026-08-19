@@ -16,8 +16,9 @@ import MetaAds from "@/pages/MetaAds";
 import FinancialDashboard from "@/pages/FinancialDashboard";
 import Products from "@/pages/Products";
 import Reconciliation from "@/pages/Reconciliation";
+import AIAnalyst from "@/pages/AIAnalyst";
 import {
-  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator, Package, GitCompareArrows,
+  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator, Package, GitCompareArrows, Sparkles,
 } from "lucide-react";
 
 const inr = (n) =>
@@ -193,6 +194,7 @@ export default function Dashboard() {
     : active === "meta" ? "Meta Ads"
     : active === "finance" ? "Financials"
     : active === "products" ? "Products"
+    : active === "ai" ? "AI Business Analyst"
     : active === "reconciliation" ? "Order Reconciliation"
     : activeEntity?.label;
 
@@ -274,6 +276,17 @@ export default function Dashboard() {
               }`}
             >
               <Package className="h-4 w-4" /> Products
+            </button>
+            <button
+              data-testid="nav-ai"
+              onClick={() => setActive("ai")}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "ai"
+                  ? "bg-amber-400/10 text-amber-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              <Sparkles className="h-4 w-4" /> AI Analyst
             </button>
             <button
               data-testid="nav-reconciliation"
@@ -359,6 +372,8 @@ export default function Dashboard() {
             <FinancialDashboard />
           ) : active === "products" ? (
             <Products />
+          ) : active === "ai" ? (
+            <AIAnalyst />
           ) : active === "reconciliation" ? (
             <Reconciliation />
           ) : active === "dashboard" ? (
