@@ -1,0 +1,31 @@
+{
+  "summary": "Full backend + frontend testing of the new Money & Cash engine (iteration 29). 20/20 pytest cases pass covering /money/summary structure, headline cash_available UNAVAILABLE-by-default, net_profit parity with /finance/report, 8-stage pipeline reconciliation (sum == orders_classified), accounting safety (RTO/CANCELLED=LOST, remitted_bank_receipt_pending=EXPECTED, money_in_transit=IN_TRANSIT), live Shiprocket wallet, /money/orders filter for 5 states, /money/order/{key} timeline, opening cash flip to CONFIRMED, bank-receipt create/list/BANK_RECEIVED promotion/delete lifecycle, rebuild idempotency (totals unchanged on 2nd call), /money/events for financial+cash, and regression (/dashboard, /recon/population/summary, /meta/dashboard, /finance/report). Frontend Playwright: logged in, opened Money & Cash via nav-money, verified all 4 headline cards, where-is-my-money with wallet live amount and Bank Confirmed Cash='Data unavailable', cashflow, bridge with recon-gap note, 8 pipeline tiles, drilled into REMITTED_BANK_PEND (346 orders) -> opened order modal, exercised money-preset-30 and money-preset-all, opened settings dialog, saved opening cash 50000, added a receipt, deleted the receipt, reset opening cash, and ran Rebuild events. State was cleaned up after each test.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Money & Cash dialogs", "issues": ["Radix Dialog warning: Missing Description/aria-describedby on DialogContent for money-order-modal, money-drill-modal, money-settings-modal (a11y warning only, non-blocking)"]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_money_engine_iter29.py",
+    "/app/test_reports/pytest/iter29_money.xml"
+  ],
+  "action_items": [
+    "(Optional, a11y polish) Add DialogDescription or aria-describedby to the three Money & Cash Dialog components to silence Radix warning."
+  ],
+  "critical_code_review_comments": [
+    "money_engine.py is ~640 lines and dense; consider splitting into submodules (states, cashflow, events, endpoints) in future for maintainability — not blocking.",
+    "/money/order/{key} re-runs _order_states over the full 2015->today window on every request; acceptable for ~1k orders but may need a direct per-order path at larger scale.",
+    "DELETE /money/bank-receipt/{rid} does ObjectId(rid) without try/except — a malformed id will 500; wrap in try/except -> 400. Minor hardening.",
+    "Deterministic _fp uses amount in the hash; if an amount is later corrected, a duplicate event id will NOT update the old row — ensure corrections replace by (source, source_reference) key if that becomes a scenario."
+  ],
+  "updated_files": ["/app/backend/tests/test_money_engine_iter29.py"],
+  "success_rate": {"backend": "100% (20/20)", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "None persisted. Test created and deleted one bank_receipt and set/unset opening_bank_cash during the run.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Money & Cash engine fully green. Backend tests live in /app/backend/tests/test_money_engine_iter29.py (reads REACT_APP_BACKEND_URL from env or /app/frontend/.env). Run with: python -m pytest backend/tests/test_money_engine_iter29.py -v -o addopts=''. Pipeline currently reconciles to totals.orders_classified; wallet live balance ~₹1283 observed. Dataset returned to clean state (opening_bank_cash=null, no test receipts)."
+}

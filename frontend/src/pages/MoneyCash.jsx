@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger,
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -120,6 +120,7 @@ function OrderTimeline({ orderKey, onClose }) {
     <DialogContent className="bg-[#141821] border-white/10 max-w-lg" data-testid="money-order-modal">
       <DialogHeader>
         <DialogTitle>Order money timeline</DialogTitle>
+        <DialogDescription>Every financial event for this order on its own date, with confidence.</DialogDescription>
       </DialogHeader>
       {isLoading ? (
         <div className="h-40 grid place-items-center"><Loader2 className="h-5 w-5 animate-spin text-slate-400" /></div>
@@ -184,7 +185,9 @@ function MoneySettings() {
 
   return (
     <DialogContent className="bg-[#141821] border-white/10 max-w-lg" data-testid="money-settings-modal">
-      <DialogHeader><DialogTitle>Bank cash — manual entries</DialogTitle></DialogHeader>
+      <DialogHeader><DialogTitle>Bank cash — manual entries</DialogTitle>
+        <DialogDescription>Manually record bank cash the connected APIs cannot prove. Kept separate from API data.</DialogDescription>
+      </DialogHeader>
       <p className="text-[11px] text-slate-500 -mt-2">No bank API is connected, so bank cash can only come from you. These entries are kept strictly separate from API data and never overwrite it.</p>
       <div className="space-y-2">
         <Label className="text-xs">Opening bank cash (starting balance)</Label>
@@ -385,7 +388,9 @@ export default function MoneyCash() {
       {/* drill-down dialog */}
       <Dialog open={!!drillState} onOpenChange={(o) => !o && setDrillState(null)}>
         <DialogContent className="bg-[#141821] border-white/10 max-w-3xl" data-testid="money-drill-modal">
-          <DialogHeader><DialogTitle>{data?.order_pipeline?.find((p) => p.state === drillState)?.stage} — {ordersData?.count ?? 0} orders</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{data?.order_pipeline?.find((p) => p.state === drillState)?.stage} — {ordersData?.count ?? 0} orders</DialogTitle>
+            <DialogDescription>Orders currently in this money state. Click a row for its full timeline.</DialogDescription>
+          </DialogHeader>
           <div className="max-h-[60vh] overflow-y-auto">
             <Table>
               <TableHeader>

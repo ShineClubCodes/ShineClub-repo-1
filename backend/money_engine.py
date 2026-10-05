@@ -619,7 +619,12 @@ async def list_bank_receipts(user=Depends(get_current_user)):
 @money_router.delete("/bank-receipt/{rid}")
 async def delete_bank_receipt(rid: str, user=Depends(get_current_user)):
     from bson import ObjectId
-    await db.bank_receipts.delete_one({"_id": ObjectId(rid)})
+    from bson.errors import InvalidId
+    try:
+        oid = ObjectId(rid)
+    except (InvalidId, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid bank-receipt id")
+    await db.bank_receipts.delete_one({"_id": oid})
     return {"ok": True}
 
 
