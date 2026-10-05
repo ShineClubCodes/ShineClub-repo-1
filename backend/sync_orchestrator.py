@@ -43,6 +43,7 @@ STEPS = [
     ("meta", "Meta Ads"),
     ("expenses", "Expenses"),
     ("products", "Product Discovery & COGS"),
+    ("money_events", "Financial & Cash Events"),
     ("calculations", "Recalculate Metrics"),
     ("dashboard_refresh", "Dashboard Refresh"),
 ]
@@ -172,6 +173,20 @@ async def _run_all():
     except Exception as e:
         await _step("products", "failed", str(e)[:200]); failed.append("products")
         logger.warning("orchestrator products step failed: %s", e)
+
+    # ---- 10c. Money & Cash: rebuild financial_events + cash_events (idempotent, deterministic ids).
+    # Reads the authoritative population + remittance + expenses + Meta; persists the audit trail
+    # that backs the Money & Cash panel. Never fabricates bank/settlement data. ----
+    try:
+        await _set({"components.money_events": {"status": "running", "message": "Building financial & cash events…", "at": now_iso()}})
+        import money_engine
+        me = await money_engine.rebuild_events()
+        await _step("money_events", "success",
+                    f"{me['financial_events']} financial + {me['cash_events']} cash events "
+                    f"({me['financial_events_total']}/{me['cash_events_total']} total).")
+    except Exception as e:
+        await _step("money_events", "failed", str(e)[:200]); failed.append("money_events")
+        logger.warning("orchestrator money step failed: %s", e)
 
     # ---- 11-12. Recalculate + warm dashboard population caches ----
     try:

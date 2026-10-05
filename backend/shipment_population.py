@@ -335,7 +335,8 @@ async def enrich_values(limit: int = None, only_missing: bool = True, recent_day
         # shipments still missing channel-order enrichment OR product line items,
         # plus (optionally) any recent shipment so late-arriving info is refreshed.
         conds = [{"sr_channel_order_id": {"$exists": False}},
-                 {"line_items": {"$exists": False}}]
+                 {"line_items": {"$exists": False}},
+                 {"remittance_status": {"$exists": False}}]
         if recent_days:
             from datetime import date, timedelta
             cutoff = (date.today() - timedelta(days=recent_days)).isoformat()
@@ -362,6 +363,11 @@ async def enrich_values(limit: int = None, only_missing: bool = True, recent_day
             upd = {"sr_channel_order_id": str(coid) if coid not in (None, "") else None,
                    "sr_order_total": float(total_v) if total_v not in (None, "") else None,
                    "value_enriched_at": now_iso()}
+            # COD remittance lifecycle fields (per-order) — critical for cash reconciliation.
+            # Available via /orders/show; persisted but NEVER treated as proof of bank receipt.
+            upd["remittance_status"] = (str(data.get("remittance_status")).strip() or None) if data.get("remittance_status") not in (None, "") else None
+            upd["remittance_date"] = (str(data.get("remittance_date")).strip() or None) if data.get("remittance_date") not in (None, "") else None
+            upd["remittance_utr"] = (str(data.get("remittance_utr")).strip() or None) if data.get("remittance_utr") not in (None, "") else None
             if sh.get("order_value") is None and upd["sr_order_total"] is not None:
                 upd["order_value"] = upd["sr_order_total"]
             # LINE ITEMS — persist product breakdown so per-SKU COGS can be applied to the FULL

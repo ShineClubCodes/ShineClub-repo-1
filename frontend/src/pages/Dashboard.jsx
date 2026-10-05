@@ -17,8 +17,9 @@ import FinancialDashboard from "@/pages/FinancialDashboard";
 import Products from "@/pages/Products";
 import Reconciliation from "@/pages/Reconciliation";
 import AIAnalyst from "@/pages/AIAnalyst";
+import MoneyCash from "@/pages/MoneyCash";
 import {
-  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator, Package, GitCompareArrows, Sparkles, Menu, X,
+  Gem, LogOut, LayoutDashboard, Loader2, TriangleAlert, Wallet, BarChart3, Truck, Facebook, Calculator, Package, GitCompareArrows, Sparkles, Menu, X, Banknote,
 } from "lucide-react";
 
 const inr = (n) =>
@@ -194,6 +195,7 @@ export default function Dashboard() {
     : active === "shiprocket" ? "Shiprocket"
     : active === "meta" ? "Meta Ads"
     : active === "finance" ? "Financials"
+    : active === "money" ? "Money & Cash"
     : active === "products" ? "Products"
     : active === "ai" ? "AI Business Analyst"
     : active === "reconciliation" ? "Order Reconciliation"
@@ -270,6 +272,17 @@ export default function Dashboard() {
               }`}
             >
               <Calculator className="h-4 w-4" /> Financials
+            </button>
+            <button
+              data-testid="nav-money"
+              onClick={() => setActive("money")}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                active === "money"
+                  ? "bg-amber-400/10 text-amber-300"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              }`}
+            >
+              <Banknote className="h-4 w-4" /> Money &amp; Cash
             </button>
             <button
               data-testid="nav-products"
@@ -380,6 +393,8 @@ export default function Dashboard() {
             <MetaAds />
           ) : active === "finance" ? (
             <FinancialDashboard />
+          ) : active === "money" ? (
+            <MoneyCash />
           ) : active === "products" ? (
             <Products />
           ) : active === "ai" ? (
