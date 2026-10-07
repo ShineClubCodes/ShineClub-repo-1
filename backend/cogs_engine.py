@@ -398,6 +398,11 @@ async def get_cogs_for_period(start, end):
     # the set that contributes to Shipped Sales: shipped, non-duplicate
     relevant = {str(r["shipment_id"]): r for r in rows
                 if r.get("is_shipped") and not r.get("is_duplicate") and r.get("shipment_id") is not None}
+    return await cogs_for_shipments(relevant)
+
+
+async def cogs_for_shipments(relevant: dict):
+    """Applied COGS over an explicit set {shipment_id: {"sales_value": ..}} (snapshot-based)."""
     ids = set(relevant.keys())
     # ensure new lines are snapshotted (idempotent; preserves existing snapshots)
     if ids:

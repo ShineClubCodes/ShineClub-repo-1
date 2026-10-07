@@ -336,7 +336,8 @@ async def enrich_values(limit: int = None, only_missing: bool = True, recent_day
         # plus (optionally) any recent shipment so late-arriving info is refreshed.
         conds = [{"sr_channel_order_id": {"$exists": False}},
                  {"line_items": {"$exists": False}},
-                 {"remittance_status": {"$exists": False}}]
+                 {"remittance_status": {"$exists": False}},
+                 {"value_enrich_failed": True}]
         if recent_days:
             from datetime import date, timedelta
             cutoff = (date.today() - timedelta(days=recent_days)).isoformat()
@@ -391,16 +392,16 @@ async def enrich_values(limit: int = None, only_missing: bool = True, recent_day
                     upd["line_items"] = line_items
                     upd["line_items_source"] = "shiprocket_orders_show"
                     upd["line_items_enriched_at"] = now_iso()
-            await db.shipments.update_one({"_id": sh["_id"]}, {"$set": upd})
+            await db.shipments.update_one({"_id": sh["_id"]}, {"$set": upd, "$unset": {"value_enrich_failed": ""}})
             ok += 1
         except Exception:
             await db.shipments.update_one({"_id": sh["_id"]}, {"$set": {"value_enrich_failed": True, "sr_channel_order_id": None}})
             fail += 1
 
-    for i in range(0, total, 15):
-        await asyncio.gather(*[one(s) for s in ships[i:i + 15]])
+    for i in range(0, total, 5):
+        await asyncio.gather(*[one(s) for s in ships[i:i + 5]])
         await db.reconciliation_settings.update_one({"_id": "enrich_progress"},
-            {"$set": {"done": min(i + 15, total), "ok": ok, "fail": fail, "updated_at": now_iso()}})
+            {"$set": {"done": min(i + 5, total), "ok": ok, "fail": fail, "updated_at": now_iso()}})
     await db.reconciliation_settings.update_one({"_id": "enrich_progress"},
         {"$set": {"running": False, "done": total, "ok": ok, "fail": fail, "updated_at": now_iso()}})
     await db.reconciliation_cache.delete_many({"_id": {"$regex": "^pop\\|"}})

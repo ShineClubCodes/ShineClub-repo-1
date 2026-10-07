@@ -368,6 +368,7 @@ async def fetch_orders(start_iso: str, end_iso: str) -> list:
                 "gross_sales": gross,
                 "discounts": _to_f(o.get("total_discounts")),
                 "net_sales": net,
+                "subtotal": sub,
                 "refunds": round(max(sub - net, 0.0), 2),
                 "line_items": [{"sku": str(li.get("sku") or ""), "name": li.get("title") or li.get("name"),
                                 "quantity": int(li.get("quantity") or 0)} for li in lis],

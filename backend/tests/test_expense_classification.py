@@ -66,10 +66,10 @@ def test_finance_report_other_expenses_and_net_profit(client):
     cp = d["profitability"]["contribution_profit"]
     np_ = d["profitability"]["net_profit"]
     assert abs((cp - 35428.0) - np_) < 0.5, (cp, np_)
-    # regression: shipped/net sales
+    # revenue basis = REALIZED (delivered) net sales from the profit engine
     net_sales = d.get("profitability", {}).get("net_sales")
-    assert net_sales is not None
-    assert 730000 <= net_sales <= 740000, net_sales
+    assert d["net_sales_method"] == "realized_delivered_sales"
+    assert net_sales == d["profit_engine"]["revenue"]["realized_net_sales"]
 
 
 # ---------- dashboard ----------

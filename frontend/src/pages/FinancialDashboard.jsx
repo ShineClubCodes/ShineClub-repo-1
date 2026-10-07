@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
 import { Loader2, TriangleAlert, Info, Trash2, Calculator } from "lucide-react";
+import { ProfitEngine } from "@/components/ProfitEngine";
 
 const inr = (n) => (n === null || n === undefined) ? "N/A" : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const NA = <span className="text-slate-600 italic">N/A</span>;
@@ -171,7 +172,7 @@ function Settings() {
 export default function FinancialDashboard() {
   const [preset, setPreset] = useState("all");
   const [basis, setBasis] = useState("order_date");
-  const [tab, setTab] = useState("dashboard");
+  const [tab, setTab] = useState("profit");
   const [start, end] = period(preset);
   const { data, isLoading } = useQuery({ queryKey: ["fin-report", start, end, basis], queryFn: async () => (await api.get("/finance/report", { params: { start, end, date_basis: basis } })).data });
   const { data: recon } = useQuery({ queryKey: ["fin-recon", start, end], queryFn: async () => (await api.get("/finance/reconciliation-orders", { params: { start, end } })).data, enabled: tab === "reconciliation" });
@@ -185,20 +186,20 @@ export default function FinancialDashboard() {
       <div className="flex items-center gap-3">
         <div className="h-9 w-9 rounded-lg bg-amber-400/15 text-amber-300 grid place-items-center"><Calculator className="h-5 w-5" /></div>
         <div><h2 className="text-xl font-semibold tracking-tight">Financial Engine</h2>
-          <p className="text-sm text-slate-500">Shiprocket (operational) + Meta (advertising) + Shopify (Net Sales only) + internal inputs · No Razorpay</p></div>
+          <p className="text-sm text-slate-500">Realized (delivered) sales · Shopify + Shiprocket lifecycle · actual Shiprocket, Razorpay & Meta costs · internal COGS & expenses</p></div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {["dashboard", "reconciliation", "settings"].map((t) => <Button key={t} size="sm" variant={tab === t ? "default" : "outline"} onClick={() => setTab(t)} className={tab === t ? "bg-amber-400 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`fin-tab-${t}`}>{t[0].toUpperCase() + t.slice(1)}</Button>)}
+        {["profit", "dashboard", "reconciliation", "settings"].map((t) => <Button key={t} size="sm" variant={tab === t ? "default" : "outline"} onClick={() => setTab(t)} className={tab === t ? "bg-amber-400 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`fin-tab-${t}`}>{t === "profit" ? "Profit Engine" : t[0].toUpperCase() + t.slice(1)}</Button>)}
         <span className="mx-2 h-5 w-px bg-white/10" />
         {PRESETS.map(([id, l]) => <Button key={id} size="sm" variant={preset === id ? "default" : "outline"} onClick={() => setPreset(id)} className={preset === id ? "bg-slate-200 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`fin-period-${id}`}>{l}</Button>)}
-        <span className="mx-1 text-xs text-slate-500">Date basis:</span>
+        {tab !== "profit" && <><span className="mx-1 text-xs text-slate-500">Date basis:</span>
         <select value={basis} onChange={(e) => setBasis(e.target.value)} className="h-8 rounded-md bg-[#0f1219] border border-white/10 text-slate-300 text-xs px-2" data-testid="fin-date-basis">
           {BASES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
+        </select></>}
       </div>
 
-      {tab === "settings" ? <Settings /> : isLoading || !data ? (
+      {tab === "profit" ? <ProfitEngine start={start} end={end} /> : tab === "settings" ? <Settings /> : isLoading || !data ? (
         <div className="grid place-items-center h-40 text-slate-400"><Loader2 className="h-6 w-6 animate-spin" /></div>
       ) : tab === "reconciliation" ? (
         <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="fin-recon-table">
@@ -234,14 +235,14 @@ export default function FinancialDashboard() {
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" data-testid="fin-kpi-grid">
             <KPI l="Total Shipments" v={o.total_shipments} sub="authoritative population" testid="fin-total-shipments" />
-            <KPI l="Net Sales — Shipped" v={rev.net_sales?.available ? inr(rev.net_sales?.amount) : <span className="text-red-300 italic text-sm">Shipped Sales unavailable</span>} sub={rev.net_sales?.available ? `Reconciled shipment population${rev.net_sales?.shipped_orders ? ` · ${rev.net_sales.shipped_orders} shipped` : ""}` : (rev.net_sales?.error || "sync Shiprocket")} testid="fin-netsales" />
+            <KPI l="Realized Net Sales" v={inr(rev.net_sales?.amount)} sub="delivered orders · actual delivery date" testid="fin-netsales" />
             <KPI l="Customer Payments Received" v={inr(pay.received?.amount)} sub="Shiprocket · not revenue" testid="fin-recv" />
             <KPI l="Customer Payments Pending" v={inr(pay.pending?.amount)} testid="fin-pending" />
             <KPI l="Shipped Orders" v={o.count} sub="dispatched (incl. RTO) · population" testid="fin-orders" />
             <KPI l="Delivered" v={`${o.delivered} (${o.delivered_pct}%)`} sub="of shipped" testid="fin-delivered" />
             <KPI l="Cancelled (pre-dispatch)" v={o.cancelled} sub={`Pending/Unshipped ${o.pending_unshipped ?? 0}`} testid="fin-cancelled" />
             <KPI l="RTO Orders" v={`${o.rto} (${o.rto_pct}%)`} sub="of shipped · in Shipped" testid="fin-rto" />
-            <KPI l="Ad Spend (Total Ad Cost)" v={inr(r.advertising?.total_ad_cost)} sub={`base ${inr(r.advertising?.base_ad_spend)} + ${r.advertising?.tax_rate}% tax`} testid="fin-adspend" />
+            <KPI l="Meta Ad Spend (in profit)" v={inr(p.advertising)} sub="actual Meta spend · GST not modelled" testid="fin-adspend" />
             <KPI l="CPA (Shipped)" v={m.cpa?.value == null ? NA : inr(m.cpa.value)} sub={m.cpa?.basis} testid="fin-cpa" />
             <KPI l="AOV (Shipped)" v={inr(m.aov?.value)} sub={`Shipped Sales ÷ ${m.aov?.order_basis}`} testid="fin-aov" />
             <KPI l="Business ROAS" v={m.business_roas?.value == null ? NA : `${m.business_roas.value}x`} sub="Shipped Sales ÷ Meta spend" testid="fin-bizroas" />
@@ -250,7 +251,7 @@ export default function FinancialDashboard() {
             <KPI l="COGS" v={r.cogs?.complete ? inr(r.cogs?.amount) : `${inr(r.cogs?.amount)} ⚠`} sub={r.cogs?.complete ? "complete" : `PARTIAL · ${r.cogs?.missing_orders} missing`} testid="fin-cogs" />
             <KPI l="Forward Shipping" v={inr(r.shipping?.forward?.amount)} sub="Shiprocket /shipments · Shipment Date" testid="fin-forward" />
             <KPI l="RTO Shipping" v={inr(r.shipping?.rto?.amount)} sub="Σ RTO return freight · all shipments" testid="fin-rtoship" />
-            <KPI l="Payment Gateway Fees" v={r.gateway_fees?.configured ? inr(r.gateway_fees?.amount) : NA} sub={r.gateway_fees?.configured ? "" : "Not configured"} testid="fin-gateway" />
+            <KPI l="Razorpay / Gateway Fees" v={inr(r.gateway_fees?.amount)} sub="Razorpay fee (GST included, once)" testid="fin-gateway" />
             <KPI l="COD Handling Fee" v={inr(r.cod?.handling_fee?.amount)} sub={`Shiprocket fee · ${r.cod?.handling_fee?.shipments_charged ?? 0} shipments`} testid="fin-codfee" />
             <KPI l="Other Expenses" v={inr(r.other_expenses?.amount)} sub="expense date" testid="fin-otherexp" />
             <KPI l="Contribution Profit" v={inr(p.contribution_profit)} accent testid="fin-contribution" />

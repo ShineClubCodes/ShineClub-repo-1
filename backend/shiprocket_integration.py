@@ -112,6 +112,8 @@ def normalize_status(status: str) -> str:
         return "Returned"
     if "cancel" in s:
         return "Cancelled"
+    if "undelivered" in s or "not delivered" in s:
+        return "NDR / Delivery Exception"
     if "delivered" in s:
         return "Delivered"
     if "out for delivery" in s or s == "ofd":

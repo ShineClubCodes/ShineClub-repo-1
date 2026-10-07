@@ -58,6 +58,39 @@ def _read(content, filename):
     return read(header=header_row)
 
 
+PASSBOOK_RULES = [  # order matters — first match wins
+    ("recharge", ("recharge", "wallet top", "amount added", "added to wallet", "payment received", "credit added")),
+    ("gst", ("gst", "igst", "cgst", "sgst", "tax")),
+    ("early_cod", ("early cod", "early_cod", "remittance fee", "premium cod", "cod remittance charge", "express remittance")),
+    ("delivery_boost", ("delivery boost", "boost")),
+    ("ndr", ("ndr", "re-attempt", "reattempt")),
+    ("weight", ("weight", "discrepancy", "excess")),
+    ("rto", ("rto",)),
+    ("cod_charge", ("cod charge", "cod fee", "cod_charges", "cod handling")),
+    ("vas", ("vas", "value added", "insurance", "secure shipment", "packaging", "label", "whatsapp", "sms", "call")),
+    ("reversal", ("reversal", "reversed", "refund", "credit note", "cancel", "adjust")),
+    ("freight", ("freight", "shipping charge", "awb", "forward", "shipment charge", "courier")),
+]
+PASSBOOK_PROFIT_CATEGORIES = ("vas", "ndr", "delivery_boost", "early_cod", "reversal", "other")
+
+
+def categorize_passbook(desc: str) -> str:
+    d = (desc or "").lower()
+    for cat, keys in PASSBOOK_RULES:
+        if any(k in d for k in keys):
+            return cat
+    return "other"
+
+
+def _iso_date(v):
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return None
+    try:
+        return pd.to_datetime(v, dayfirst=True).date().isoformat()
+    except Exception:
+        return str(v)[:10]
+
+
 def _parse(df, btype):
     cols = list(df.columns)
     df = df.dropna(how="all")
@@ -101,7 +134,9 @@ def _parse(df, btype):
         c_amt = _find(cols, "amount")
         c_type = _find(cols, "type", "transaction", "description", "particular", "narration")
         c_dt = _find(cols, "date")
+        c_awb = _find(cols, "awb")
         credits = debits = gst = 0.0
+        by_cat = {}
         for _, r in df.iterrows():
             cr = _num(r.get(c_credit)) if c_credit else 0.0
             dr = _num(r.get(c_debit)) if c_debit else 0.0
@@ -111,15 +146,26 @@ def _parse(df, btype):
                     cr = a
                 else:
                     dr = -a
+            if not cr and not dr:
+                continue
             credits += cr
             debits += dr
-            desc = str(r.get(c_type)).lower() if c_type else ""
-            if "gst" in desc or "tax" in desc:
+            raw_desc = str(r.get(c_type)) if c_type else ""
+            cat = categorize_passbook(raw_desc)
+            if cat == "gst":
                 gst += (cr + dr)
+            b = by_cat.setdefault(cat, {"debit": 0.0, "credit": 0.0, "rows": 0})
+            b["debit"] += dr; b["credit"] += cr; b["rows"] += 1
+            rows.append({"date": _iso_date(r.get(c_dt)) if c_dt else None, "description": raw_desc[:200],
+                         "awb": (str(r.get(c_awb)) if c_awb else None),
+                         "debit": round(dr, 2), "credit": round(cr, 2), "category": cat})
         total = round(credits - debits, 2)
         summary = {"credits_total": round(credits, 2), "debits_total": round(debits, 2),
                    "net": total, "gst_in_ledger": round(gst, 2), "rows": int(len(df)),
-                   "note": "Reference/cashflow only — freight debits are already counted from /shipments; not added to profit again."}
+                   "by_category": {k: {kk: (round(vv, 2) if isinstance(vv, float) else vv) for kk, vv in v.items()}
+                                   for k, v in by_cat.items()},
+                   "note": "Categorised ledger. Freight/RTO/COD/weight rows reconcile against /shipments (never re-added); "
+                           "only VAS/NDR/Delivery-Boost/Early-COD/adjustment categories enter profit."}
 
     return rows[:5000], summary, round(total, 2)
 
@@ -188,3 +234,15 @@ async def get_freight_gst(start: str = None, end: str = None) -> float:
 async def get_cod_remitted() -> float:
     rows = await db[UPLOADS].find({"type": "cod_remittance"}, {"total": 1}).to_list(1000)
     return round(sum(r.get("total") or 0 for r in rows), 2)
+
+
+async def get_passbook_rows(start: str, end: str):
+    """Categorised passbook rows in [start, end] (charge/billing date) across all uploads."""
+    ups = await db[UPLOADS].find({"type": "passbook"}).to_list(1000)
+    out = []
+    for u in ups:
+        for r in u.get("rows") or []:
+            d = r.get("date")
+            if d and start <= d <= end:
+                out.append({**r, "upload": u.get("filename")})
+    return {"uploads": len(ups), "rows": out}

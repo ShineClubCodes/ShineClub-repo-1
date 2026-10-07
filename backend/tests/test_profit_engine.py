@@ -1,0 +1,83 @@
+"""Pure unit tests for the realized-revenue profit engine (no I/O)."""
+import sys
+sys.path.insert(0, "/app/backend")
+
+from profit_engine import build_ledger, revenue_bridge, _dates_from_tracking
+from shipment_population import DEFAULT_STATUS_MAP as SMAP
+
+
+def ship(sid, status, coid, sdate="2026-06-01", dd=None, rto=None, val=None):
+    return {"shipment_id": sid, "sr_order_id": f"sr{sid}", "normalized_status": status, "shipment_date": sdate,
+            "sr_channel_order_id": coid, "lc_delivered_date": dd, "lc_rto_initiated_date": rto, "order_value": val}
+
+
+def shop(num, net, sub=None, odate="2026-06-01", cancelled=None, gross=None, disc=0.0, ful="fulfilled"):
+    sub = net if sub is None else sub
+    return {"order_number": num, "net_sales": net, "subtotal": sub, "order_date": odate, "cancelled_at": cancelled,
+            "gross_sales": gross if gross is not None else sub + disc, "discounts": disc,
+            "refunds": round(sub - net, 2), "fulfillment_status": ful}
+
+
+def run(ships, shops, st="2026-06-01", e="2026-06-30"):
+    led = build_ledger(ships, shops, SMAP, {}, {})["ledger"]
+    return led, revenue_bridge(led, st, e)
+
+
+def test_delivered_recognised_on_delivery_date():
+    _, rv = run([ship("1", "Delivered", "101", dd="2026-06-05")], [shop(101, 1000)])
+    assert rv["realized_net_sales"] == 1000 and len(rv["realized"]) == 1
+
+
+def test_delivery_outside_period_not_recognised():
+    _, rv = run([ship("1", "Delivered", "101", dd="2026-07-02")], [shop(101, 1000)])
+    assert rv["realized_net_sales"] == 0
+    assert any(l["amount"] == -1000 for l in rv["bridge"] if "timing" in l["label"])
+
+
+def test_rto_never_revenue_never_expense():
+    _, rv = run([ship("1", "RTO Received", "101", rto="2026-06-10")], [shop(101, 800)])
+    assert rv["realized_net_sales"] == 0 and rv["rto_revenue_lost"] == 800
+
+
+def test_cancelled_and_pending_excluded():
+    _, rv = run([ship("1", "Cancelled", "101"), ship("2", "In Transit", "102")], [shop(101, 500), shop(102, 700)])
+    assert rv["realized_net_sales"] == 0 and rv["cancelled_value"] == 500 and rv["pending_value"] == 700
+
+
+def test_delivered_without_date_flagged_not_recognised():
+    _, rv = run([ship("1", "Delivered", "101")], [shop(101, 900)])
+    assert rv["realized_net_sales"] == 0 and len(rv["no_date"]) == 1
+
+
+def test_refund_netted_once():
+    _, rv = run([ship("1", "Delivered", "101", dd="2026-06-03")], [shop(101, 600, sub=1000)])
+    assert rv["realized_net_sales"] == 600 and rv["refund_adjustments"] == 400
+
+
+def test_multi_shipment_order_counted_once():
+    _, rv = run([ship("1", "Delivered", "101", dd="2026-06-03"), ship("2", "Delivered", "101", dd="2026-06-04")],
+                [shop(101, 1200)])
+    assert rv["realized_net_sales"] == 1200 and len(rv["realized"]) == 1
+
+
+def test_bridge_reconciles():
+    ships = [ship("1", "Delivered", "101", dd="2026-06-05"), ship("2", "RTO Initiated", "102", rto="2026-06-09"),
+             ship("3", "Cancelled", "103"), ship("4", "In Transit", "104")]
+    shops = [shop(101, 900, sub=1000, disc=100), shop(102, 500), shop(103, 300), shop(104, 200), shop(105, 50, ful=None)]
+    _, rv = run(ships, shops)
+    assert rv["bridge_reconciles"]
+    assert rv["bridge"][-1]["amount"] == rv["realized_net_sales"] == 900
+
+
+def test_shopify_fulfilled_without_shiprocket_unreconciled():
+    _, rv = run([], [shop(201, 999)])
+    assert rv["realized_net_sales"] == 0 and len(rv["unreconciled"]) == 1
+
+
+def test_tracking_dates_parse():
+    td = {"shipment_track": [{"delivered_date": "2026-05-09 13:08:01", "pickup_date": "2026-05-07 01:58:12",
+                              "rto_delivered_date": "NA"}],
+          "shipment_track_activities": [{"date": "2026-05-08 10:00:00", "sr-status-label": "RTO INITIATED"}]}
+    d = _dates_from_tracking(td)
+    assert d["lc_delivered_date"] == "2026-05-09" and d["lc_pickup_date"] == "2026-05-07"
+    assert d["lc_rto_delivered_date"] is None and d["lc_rto_initiated_date"] == "2026-05-08"

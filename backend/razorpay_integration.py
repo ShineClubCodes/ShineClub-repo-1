@@ -301,9 +301,9 @@ async def get_prepaid_summary(start_iso: str, end_iso: str):
         "settlements_amount": settlements_amount,
         "payments_count": len(pays), "matched_payments": matched, "unmatched_payments": unmatched,
         "reconciliation": {
-            "expected_settlement": round(captured - refunds_total - fees - tax, 2),
+            "expected_settlement": round(captured - refunds_total - fees, 2),
             "actual_settled_net": net_settled,
-            "note": "Expected = captured − refunds − Razorpay fees − GST. Compared to Razorpay net credit.",
+            "note": "Expected = captured − refunds − Razorpay fees (Razorpay 'fee' already INCLUDES its GST 'tax'; not deducted twice). Compared to Razorpay net credit.",
         },
     }
 

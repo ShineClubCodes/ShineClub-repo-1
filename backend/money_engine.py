@@ -154,7 +154,7 @@ async def _order_states(start_iso: str, end_iso: str):
                 "is_cod": bool(sh.get("is_cod")),
                 "status": sh.get("normalized_status"), "original_status": sh.get("original_status"),
                 "shipment_date": sh.get("shipment_date"),
-                "delivered_date": sh.get("delivered_date"),
+                "delivered_date": sh.get("lc_delivered_date") or sh.get("delivered_date"),
                 "remittance_status": sh.get("remittance_status"),
                 "remittance_date": sh.get("remittance_date"),
                 "remittance_utr": sh.get("remittance_utr"),
@@ -462,6 +462,8 @@ async def build_summary(start_iso: str, end_iso: str):
 async def rebuild_events(start_iso: str = "2015-01-01", end_iso: str = None):
     end_iso = end_iso or date.today().isoformat()
     states = await _order_states(start_iso, end_iso)
+    await db.financial_events.delete_many({"event_type": "razorpay_fee_tax"})  # legacy: GST is inside razorpay_fee
+    await db.financial_events.delete_many({"event_type": "revenue_recognized"})  # fully regenerated on actual delivery date
     fin_ops = []
     cash_ops = []
 
@@ -544,7 +546,8 @@ async def rebuild_events(start_iso: str = "2015-01-01", end_iso: str = None):
         if p.get("fee"):
             fin("razorpay_fee", pd, pd, _f(p.get("fee")), "razorpay", f"{pid}:fee", order_id=on)
         if p.get("tax"):
-            fin("razorpay_fee_tax", pd, pd, _f(p.get("tax")), "razorpay", f"{pid}:tax", order_id=on)
+            fin("razorpay_fee_tax_included", pd, pd, _f(p.get("tax")), "razorpay", f"{pid}:tax", order_id=on,
+                note="GST component ALREADY INCLUDED in razorpay_fee — informational, never an additional cost.")
         if p.get("settled") and p.get("net_credit"):
             cash("in", p.get("settled_date") or pd, _f(p.get("net_credit")), "razorpay_settlement",
                  f"{pid}:settle", order_id=on, status="razorpay_settled", confirmed=False, confidence=CONF_SETTLED)
@@ -560,6 +563,9 @@ async def rebuild_events(start_iso: str = "2015-01-01", end_iso: str = None):
         await db.financial_events.bulk_write([UpdateOne({"_id": d["_id"]}, {"$set": d}, upsert=True) for d in fin_ops])
     if cash_ops:
         await db.cash_events.bulk_write([UpdateOne({"_id": d["_id"]}, {"$set": d}, upsert=True) for d in cash_ops])
+    if start_iso <= "2015-01-01":  # full rebuild → prune superseded events (amount/date changed upstream)
+        await db.financial_events.delete_many({"_id": {"$nin": [d["_id"] for d in fin_ops]}})
+        await db.cash_events.delete_many({"_id": {"$nin": [d["_id"] for d in cash_ops]}})
     return {"financial_events": len(fin_ops), "cash_events": len(cash_ops),
             "financial_events_total": await db.financial_events.count_documents({}),
             "cash_events_total": await db.cash_events.count_documents({})}

@@ -45,6 +45,7 @@ STEPS = [
     ("meta", "Meta Ads"),
     ("expenses", "Expenses"),
     ("products", "Product Discovery & COGS"),
+    ("lifecycle", "Delivery / RTO Lifecycle Dates"),
     ("money_events", "Financial & Cash Events"),
     ("calculations", "Recalculate Metrics"),
     ("dashboard_refresh", "Dashboard Refresh"),
@@ -195,6 +196,17 @@ async def _run_all():
     except Exception as e:
         await _step("products", "failed", str(e)[:200]); failed.append("products")
         logger.warning("orchestrator products step failed: %s", e)
+
+    # ---- 10b2. Actual delivery / RTO dates (revenue recognition) — only missing ones ----
+    try:
+        await _set({"components.lifecycle": {"status": "running", "message": "Fetching actual delivery/RTO dates…", "at": now_iso()}})
+        import profit_engine
+        lc = await profit_engine.enrich_lifecycle(only_missing=True)
+        await _step("lifecycle", "success",
+                    f"{lc.get('total', 0)} checked · {lc.get('from_api', 0)} from tracking · {lc.get('unavailable', 0)} unavailable.")
+    except Exception as e:
+        await _step("lifecycle", "failed", str(e)[:200]); failed.append("lifecycle")
+        logger.warning("orchestrator lifecycle step failed: %s", e)
 
     # ---- 10c. Money & Cash: rebuild financial_events + cash_events (idempotent, deterministic ids).
     # Reads the authoritative population + remittance + expenses + Meta; persists the audit trail

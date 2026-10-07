@@ -538,6 +538,30 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     contribution = round(contribution - freight_gst, 2)
     net_profit = compute_net_profit(contribution, other_expenses)
 
+    # AUTHORITATIVE P&L — profit_engine (realized/delivered revenue on delivery date, COGS on
+    # delivered lines only, actual charges, Razorpay fees once, Meta actual spend, OOE).
+    import profit_engine
+    pe = await profit_engine.compute_profit(st.isoformat(), e.isoformat())
+    pe = {k: v for k, v in pe.items() if k != "_trace"}
+    shipped_sales_reference = net_sales
+    net_sales = ns_for_calc = pe["revenue"]["realized_net_sales"]
+    net_sales_available = True
+    net_sales_method = "realized_delivered_sales"
+    net_sales_source = "realized_delivered_sales"
+    cogs_total = pe["costs"]["cogs"]["amount"]
+    cogs_missing_orders = pe["costs"]["cogs"]["missing_orders"]
+    cogs_missing_revenue = pe["costs"]["cogs"]["missing_revenue"]
+    gateway_fees = pe["costs"]["razorpay_fees"]["amount"]
+    gateway_configured = True
+    other_expenses = pe["costs"]["other_operating_expenses"]["amount"]
+    freight_gst = 0.0
+    contribution = pe["profit"]["contribution_profit"]
+    net_profit = pe["profit"]["net_profit"]
+    warnings = [w for w in warnings if w.get("type") not in ("gateway_fees_not_configured", "missing_cogs")]
+    for c in pe["integrity"]["checks"]:
+        if c["status"] != "pass":
+            warnings.append({"type": f"integrity_{c['id']}", "message": f"{c['label']}: {c['detail']}"})
+
     # gross COD collected FROM customers (revenue money-flow, NOT an expense) — kept separate
     cod_customer_collection = round(cod_received + cod_pending, 2)
 
@@ -550,8 +574,8 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
     mer_rev = ns_for_calc if s["mer_revenue_basis"] == "net_sales" else gross
 
     cogs_complete = cogs_missing_orders == 0
-    partial = (not cogs_complete) or (not gateway_configured) or bool(fwd_missing) or (not net_sales_available)
-    data_quality = "INCOMPLETE" if not net_sales_available else ("PARTIALLY RECONCILED" if partial else "COMPLETE")
+    partial = not pe["integrity"]["fully_reconciled"]
+    data_quality = "PARTIALLY RECONCILED" if partial else "COMPLETE"
 
     return {
         "period": {"start": st.isoformat(), "end": e.isoformat()},
@@ -564,10 +588,11 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
             "gross_order_value": {"amount": gross, "source": "Shiprocket matched-order subset (operational proxy)", "date_basis": DATE_LABELS[basis],
                                   "definition": "Σ Shiprocket order total for the matched-order subset — NOT Net Sales, NOT the order population"},
             "net_sales": {"amount": net_sales, "available": net_sales_available,
-                          "source": "Shipped Sales (reconciled Shopify+Shiprocket)",
+                          "source": "Realized Net Sales — delivered orders (Shopify net / Shiprocket value)",
                           "method": net_sales_method,
-                          "label": "Shipped Sales — reconciled shipment population",
-                          "date_basis": "Shipment Date (shipped population)",
+                          "label": "Realized Net Sales — delivered orders",
+                          "date_basis": "Actual delivery date",
+                          "shipped_sales_reference": shipped_sales_reference,
                           "period": {"start": st.isoformat(), "end": e.isoformat()},
                           "shipped_orders": shipped.get("shipped_orders"),
                           "value_reconciliation": shipped.get("value_reconciliation"),
@@ -683,14 +708,17 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         "profitability": {
             "net_sales": net_sales, "net_sales_available": net_sales_available,
             "cogs": cogs_total, "forward_shipping": forward, "rto_shipping": rto_ship,
-            "advertising": total_ad_cost, "cod_handling_fee": cod_handling_fee, "gateway_fees": gateway_fees,
+            "advertising": round(pe["costs"]["meta_ads"]["amount"] + pe["costs"]["non_recoverable_taxes"]["amount"], 2),
+            "cod_handling_fee": cod_handling_fee, "gateway_fees": gateway_fees,
             "freight_gst": freight_gst,
             "cod_remitted_uploaded": cod_remitted,
             "contribution_profit": contribution if net_sales_available else None,
             "other_expenses": other_expenses,
             "net_profit": net_profit if net_sales_available else None,
-            "net_profit_note": None if net_sales_available else "Net Profit withheld — Shopify Net Sales unavailable.",
-            "waterfall": [
+            "net_profit_note": None if pe["integrity"]["fully_reconciled"] else "Financial Integrity Warning — profit is not fully reconciled (see integrity checks).",
+            "gross_profit": pe["profit"]["gross_profit"],
+            "waterfall": pe["waterfall"],
+            "legacy_waterfall": [
                 {"label": "Net Sales" + ("" if net_sales_available else " (unavailable)"), "amount": ns_for_calc, "type": "start"},
                 {"label": "COGS", "amount": -cogs_total, "type": "cost"},
                 {"label": "Forward Shipping", "amount": -forward, "type": "cost"},
@@ -705,9 +733,10 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
             ],
             "excluded_from_profit": excluded_cash,
         },
+        "profit_engine": pe,
         "sources": {"operational": "Shiprocket", "advertising": "Meta Ads",
-                    "net_sales": "Shopify (Net Sales only)",
-                    "internal": "COGS, Gateway Fees, Other Expenses", "excluded": ["Razorpay"]},
+                    "net_sales": "Realized delivered sales (Shopify + Shiprocket lifecycle)",
+                    "internal": "COGS, Other Expenses", "gateway": "Razorpay fees (payment evidence + cost; never revenue)", "excluded": []},
         "warnings": warnings,
     }
 
