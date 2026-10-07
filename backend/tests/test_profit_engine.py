@@ -100,3 +100,22 @@ def test_month_partition_covers_range_exactly():
     m = _months("2026-09-08", "2026-10-07")
     assert m == [("2026-09-08", "2026-09-30"), ("2026-10-01", "2026-10-07")]
     assert _months("2026-12-15", "2027-01-02") == [("2026-12-15", "2026-12-31"), ("2027-01-01", "2027-01-02")]
+
+
+def test_cockpit_order_buckets_reconcile_counts_and_values():
+    from cockpit import order_buckets
+    mk = lambda k, out, v, g=None: {"order_key": k, "outcome": out, "order_date": "2026-09-10", "realized_value": v,  # noqa: E731
+                                    "full_value": v, "gross": g if g is not None else v, "discounts": 0, "value_source": "shopify", "shipment_ids": []}
+    led = [mk("1", "delivered", 100, 120), mk("2", "in_transit", 50), mk("3", "rto", 70), mk("4", "cancelled", 30),
+           mk("5", "pending", 20), mk("6", "not_dispatched", 10)]
+    b = order_buckets(led, "2026-09-01", "2026-09-30")
+    assert b["orders"] == 6 and b["count_reconciles"] and b["value_reconciles"]
+    assert b["shipped"] == {"orders": 3, "value": 220.0}
+    assert b["buckets"]["unshipped"]["orders"] == 2 and b["buckets"]["unshipped"]["value"] == 30
+    assert b["gross_order_value"] == 300 and b["net_order_value"] == 280
+
+
+def test_rolling_last_30_is_30_days_ending_today():
+    from datetime import date
+    from cockpit import rolling_last_30
+    assert rolling_last_30(date(2026, 10, 7)) == ("2026-09-08", "2026-10-07")

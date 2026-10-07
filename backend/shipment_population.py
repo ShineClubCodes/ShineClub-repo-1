@@ -337,7 +337,9 @@ async def enrich_values(limit: int = None, only_missing: bool = True, recent_day
         conds = [{"sr_channel_order_id": {"$exists": False}},
                  {"line_items": {"$exists": False}},
                  {"remittance_status": {"$exists": False}},
-                 {"value_enrich_failed": True}]
+                 {"value_enrich_failed": True},
+                 {"is_cod": True, "normalized_status": "Delivered",
+                  "remittance_status": {"$not": {"$regex": "success", "$options": "i"}}}]
         if recent_days:
             from datetime import date, timedelta
             cutoff = (date.today() - timedelta(days=recent_days)).isoformat()

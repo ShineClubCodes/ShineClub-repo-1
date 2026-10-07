@@ -5,12 +5,12 @@ import api from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Section } from "./ui";
 
-export function AcceptancePanel({ start, end }) {
+export function AcceptancePanel({ start, end, path = "/profit/acceptance", title }) {
   const [run, setRun] = useState(false);
-  const { data, isFetching, refetch } = useQuery({ queryKey: ["pe-acceptance", start, end], enabled: run,
-    queryFn: async () => (await api.get("/profit/acceptance", { params: { start, end }, timeout: 120000 })).data });
+  const { data, isFetching, refetch } = useQuery({ queryKey: ["pe-acceptance", path, start, end], enabled: run,
+    queryFn: async () => (await api.get(path, { params: { start, end }, timeout: 120000 })).data });
   return (
-    <Section title="Is this number trustworthy?" sub="Runs the 18 accounting acceptance tests (A–R) live against your database for this period." testid="acceptance-panel"
+    <Section title={title || "Is this number trustworthy?"} sub="Runs the 18 accounting acceptance tests (A–R) live against your database for this period." testid="acceptance-panel"
       right={<Button size="sm" onClick={() => (run ? refetch() : setRun(true))} disabled={isFetching} className="h-8 bg-slate-200 text-black hover:bg-white" data-testid="acceptance-run-btn">
         {isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}<span className="ml-1.5">{data ? "Re-run tests" : "Run acceptance tests"}</span></Button>}>
       {data && (

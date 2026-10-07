@@ -12,7 +12,7 @@ export function buildSteps(r) {
     { key: "cod", label: "COD charges", amount: -c.cod_handling, kind: "cost", trace: "cod_handling" },
     { key: "fees", label: "Payment fees (Razorpay)", amount: -c.razorpay_fees.amount, kind: "cost", trace: "razorpay_fees" },
     { key: "osr", label: "Other Shiprocket charges", amount: osr.available ? -osr.amount : null, kind: "cost", trace: osr.available ? "other_shiprocket_charges" : null, unavailable: !osr.available, unavailableLabel: "Billing Data Unavailable" },
-    { key: "contrib", label: "Contribution Profit", amount: p.contribution_profit, kind: "sub" },
+    { key: "contrib", label: "Contribution Profit (before Ads & Other Expenses)", amount: p.contribution_profit, kind: "sub" },
     { key: "meta", label: "Meta Ads", amount: c.meta_ads.amount === null ? null : -c.meta_ads.amount, kind: "cost", trace: "meta_ads", unavailable: c.meta_ads.amount === null, unavailableLabel: "Meta Data Unavailable", warn: c.meta_ads.status === "partial" ? `Partial — synced only through ${c.meta_ads.synced_through}` : null },
     { key: "ooe", label: "Other operating expenses", amount: -c.other_operating_expenses.amount, kind: "cost", trace: "other_operating_expenses" },
     { key: "net", label: "Net Profit", amount: p.net_profit, kind: "total" },

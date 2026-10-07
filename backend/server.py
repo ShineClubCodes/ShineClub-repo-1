@@ -22,6 +22,7 @@ from shiprocket_integration import shiprocket_router, webhook_router
 from meta_integration import meta_router
 from finance import finance_router
 from profit_engine import profit_router
+from cockpit import cockpit_router
 from shopify_integration import shopify_router
 from reconciliation import reconciliation_router
 from shipment_population import population_router
@@ -84,6 +85,7 @@ api_router.include_router(billing_router)
 api_router.include_router(money_router)
 api_router.include_router(razorpay_router)
 api_router.include_router(profit_router)
+api_router.include_router(cockpit_router)
 api_router.include_router(webhook_router)
 app.include_router(api_router)
 

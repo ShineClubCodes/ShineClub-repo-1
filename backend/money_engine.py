@@ -758,3 +758,77 @@ async def list_events(kind: str = "financial", limit: int = 100, user=Depends(ge
     for r in rows:
         r["id"] = r.pop("_id")
     return {"kind": kind, "count": await db[coll].count_documents({}), "events": rows}
+
+
+# --------------------------------------------------------------------------- #
+# Receivables — Shiprocket-derived COD + Razorpay prepaid (used by the cockpit)
+# --------------------------------------------------------------------------- #
+async def receivables(st: str, e: str) -> dict:
+    """COD: delivered COD shipments (actual delivery date in period) split by Shiprocket remittance status.
+    Prepaid: Razorpay captured payments (capture date in period) split by settlement evidence.
+    Money received: remittances / settlements DATED in the period (cash-event dates)."""
+    from shipment_population import get_status_map, classify_shipment
+    smap = await get_status_map()
+    ships = await db.shipments.find({"source_system": "shiprocket", "is_cod": True},
+                                    {"raw_payload": 0, "line_items": 0, "products": 0}).to_list(300000)
+    r2 = lambda x: round(x or 0, 2)  # noqa: E731
+    deliv = [s for s in ships if classify_shipment(s.get("normalized_status"), smap)["is_delivered"]]
+    in_p = [s for s in deliv if s.get("lc_delivered_date") and st <= s["lc_delivered_date"] <= e]
+    undated = [s for s in deliv if not s.get("lc_delivered_date")]
+    amt = lambda s: s.get("sr_order_total") if s.get("sr_order_total") is not None else s.get("order_value")  # noqa: E731
+    ok = lambda s: "success" in str(s.get("remittance_status") or "").lower()  # noqa: E731
+    no_val = [s for s in in_p if amt(s) is None]
+    rem = [s for s in in_p if ok(s) and amt(s) is not None]
+    pend = [s for s in in_p if not ok(s) and amt(s) is not None]
+    initiated = [s for s in pend if "initiat" in str(s.get("remittance_status") or "").lower()]
+    stale = [s for s in pend if (s.get("value_enriched_at") or "")[:10] < (s.get("lc_delivered_date") or "")]
+    cod_deliv = r2(sum(amt(s) for s in in_p if amt(s) is not None))
+    cod_rem = r2(sum(amt(s) for s in rem))
+    cod_pend = r2(sum(amt(s) for s in pend))
+    rem_in_period = [s for s in deliv if ok(s) and amt(s) is not None and st <= (s.get("remittance_date") or "")[:10] <= e]
+    pays = await db.razorpay_payments.find({"status": "captured", "created_date": {"$gte": st, "$lte": e}},
+                                           {"amount": 1, "fee": 1}).to_list(200000)
+    rc = await db.razorpay_recon.find({"type": "payment"}, {"payment_id": 1, "net_credit": 1, "amount": 1, "settled_date": 1}).to_list(300000)
+    settled_ids = {x["payment_id"] for x in rc}
+    cap = r2(sum(p.get("amount") or 0 for p in pays))
+    p_set = [p for p in pays if p["_id"] in settled_ids]
+    p_pend = [p for p in pays if p["_id"] not in settled_ids]
+    set_in_period = [x for x in rc if st <= (x.get("settled_date") or "") <= e]
+    rz_conn = bool(await db.razorpay_payments.count_documents({}))
+    cod_complete = not no_val and not stale
+    return {
+        "period": {"start": st, "end": e},
+        "cod": {
+            "delivered": {"orders": len(in_p), "amount": cod_deliv},
+            "remitted": {"orders": len(rem), "amount": cod_rem},
+            "pending": {"orders": len(pend), "amount": cod_pend, "initiated_orders": len(initiated)},
+            "value_unavailable_orders": len(no_val), "status_possibly_stale": len(stale),
+            "delivered_without_date": len(undated),
+            "reconciles": abs(cod_deliv - cod_rem - cod_pend) < 0.01,
+            "complete": cod_complete,
+            "note": "COD collectible of delivered COD shipments (actual delivery date). Remitted = Shiprocket status "
+                    "'Remittance success' (date + UTR); per-order remitted ₹ is not exposed, so the COD collectible is used. "
+                    + ("" if cod_complete else "Shiprocket COD Receivable Data Incomplete — "
+                       f"{len(no_val)} without COD amount, {len(stale)} with remittance status older than delivery."),
+            "source": "Shiprocket order details (remittance status/date/UTR)"},
+        "razorpay": {
+            "connected": rz_conn,
+            "captured": {"payments": len(pays), "amount": cap},
+            "settled": {"payments": len(p_set), "amount": r2(sum(p.get("amount") or 0 for p in p_set))},
+            "pending": {"payments": len(p_pend), "amount": r2(sum(p.get("amount") or 0 for p in p_pend))},
+            "reconciles": abs(cap - sum(p.get("amount") or 0 for p in p_set) - sum(p.get("amount") or 0 for p in p_pend)) < 0.01,
+            "source": "Razorpay payments + settlement recon"},
+        "money_received": {
+            "cod_remitted": {"orders": len(rem_in_period), "amount": r2(sum(amt(s) for s in rem_in_period)),
+                             "label": "Shiprocket Remitted — Bank Receipt Not Independently Confirmed", "date_basis": "Remittance date"},
+            "razorpay_settled": {"payments": len(set_in_period), "amount": r2(sum(x.get("net_credit") or 0 for x in set_in_period)),
+                                 "label": "Razorpay Settled — Bank Receipt Not Independently Confirmed", "date_basis": "Settlement date"},
+        },
+        "to_be_received": {
+            "cod_pending": cod_pend, "razorpay_settlement_pending": r2(sum(p.get("amount") or 0 for p in p_pend)) if rz_conn else None,
+            "other_confirmed_receivables": None,
+            "total": r2(cod_pend + (sum(p.get("amount") or 0 for p in p_pend) if rz_conn else 0)),
+            "excludes": "In-transit, RTO, cancelled and unshipped order value are NOT receivables.",
+        },
+        "_ids": {"cod_pending": [str(x.get("shipment_id")) for x in pend], "cod_remitted": [str(x.get("shipment_id")) for x in rem_in_period]},
+    }

@@ -27,7 +27,7 @@ import shiprocket_billing
 logger = logging.getLogger(__name__)
 profit_router = APIRouter(prefix="/profit", tags=["profit"])
 CACHE_TTL = 900
-ENGINE = "realized_accrual_v2"
+ENGINE = "realized_accrual_v3"
 _lc_lock = asyncio.Lock()
 _lc_progress = {"running": False}
 RECHARGE_WORDS = ("recharge", "top up", "topup", "wallet", "add funds", "ad account fund")
@@ -565,7 +565,9 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
         _check("sync_failures", "Last SYNC ALL run had no failed steps", not sync_failed,
                "No failed sync steps." if not sync_failed else f"Failed steps in last sync: {', '.join(sync_failed)}."),
     ]
-    RED = {"meta_coverage", "shopify_available", "shiprocket_stale", "sync_failures"}
+    checks.append(_check("razorpay_connected", "Razorpay payment data available", rz_connected,
+                         "Razorpay connected." if rz_connected else "Razorpay NOT connected — prepaid settlement & fee data unavailable."))
+    RED = {"meta_coverage", "shopify_available", "shiprocket_stale", "sync_failures", "razorpay_connected", "other_sr_unavailable"}
     bad = [c for c in checks if c["status"] != "pass"]
     red = [c for c in bad if c["id"] in RED]
     health = ({"level": "red", "label": "DATA INCOMPLETE",
@@ -627,6 +629,10 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             "razorpay_fees": {"amount": gateway_fee, "gst_included": rz_tax_incl, "payments": len(rz_pays),
                               "source": "Razorpay" if rz_connected else "Manual gateway fees",
                               "manual_ignored": manual_fee_total if rz_connected else 0.0},
+            "shipping_data": {"dispatched_without_charges": len(dispatched_no_charge),
+                              "complete": not dispatched_no_charge,
+                              "note": (f"{len(dispatched_no_charge)} dispatched shipments have no actual freight data — NOT counted as ₹0 cost; "
+                                       "shipping total excludes them." if dispatched_no_charge else "Every dispatched shipment has actual Shiprocket charges.")},
             "meta_ads": {"amount": meta_out, "status": meta_state, "rows": len(ins), "funding_excluded": _r(ex["excluded"].get("meta", 0)),
                          "synced_through": meta_last, "coverage_gap": meta_gap, "needs_reauth": meta_reauth},
             "other_operating_expenses": {"amount": ooe, "entries": len(op_rows), "excluded": ex["excluded"]},
