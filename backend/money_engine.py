@@ -459,20 +459,44 @@ async def build_summary(start_iso: str, end_iso: str):
 # --------------------------------------------------------------------------- #
 # persist financial_events + cash_events (deterministic ids — idempotent)
 # --------------------------------------------------------------------------- #
+EVENT_TYPES = {  # event_type → (canonical type, recognition category)
+    "order_created": ("ORDER_CREATED", "informational"),
+    "order_delivered": ("ORDER_DELIVERED", "revenue"),
+    "order_rto": ("ORDER_RTO", "unrealized_revenue"),
+    "order_cancelled": ("ORDER_CANCELLED", "unrealized_revenue"),
+    "customer_payment_captured": ("PAYMENT_CAPTURED", "payment_evidence"),
+    "forward_freight": ("SHIPMENT_FREIGHT", "cost"),
+    "rto_freight": ("RTO_FREIGHT", "cost"),
+    "cod_handling_fee": ("COD_FEE", "cost"),
+    "razorpay_fee": ("RAZORPAY_FEE", "cost"),
+    "razorpay_fee_tax_included": ("RAZORPAY_FEE_GST_INCLUDED", "informational"),
+    "razorpay_settlement": ("RAZORPAY_SETTLEMENT", "cash_evidence"),
+    "ad_spend": ("META_AD_SPEND", "cost"),
+    "operating_expense": ("OTHER_EXPENSE", "cost"),
+    "expense_shipping": ("SHIPROCKET_RECHARGE", "funding"),
+    "expense_meta": ("META_RECHARGE", "funding"),
+    "expense_inventory": ("INVENTORY_PURCHASE", "out_of_scope"),
+    "refund": ("REFUND", "payment_evidence"),
+}
+
+
 async def rebuild_events(start_iso: str = "2015-01-01", end_iso: str = None):
     end_iso = end_iso or date.today().isoformat()
     states = await _order_states(start_iso, end_iso)
     await db.financial_events.delete_many({"event_type": "razorpay_fee_tax"})  # legacy: GST is inside razorpay_fee
-    await db.financial_events.delete_many({"event_type": "revenue_recognized"})  # fully regenerated on actual delivery date
+    await db.financial_events.delete_many({"event_type": "revenue_recognized"})  # superseded by order_delivered (profit ledger)
     fin_ops = []
     cash_ops = []
 
     def fin(etype, event_date, accounting_date, amount, source, ref, order_id=None, shipment_id=None,
-            status=None, confirmed=False, note=None):
+            status=None, confirmed=False, note=None, payment_id=None, recon=None):
         _id = _fp("fin", etype, source, ref, event_date, amount)
-        doc = {"_id": _id, "event_type": etype, "event_date": event_date, "accounting_date": accounting_date,
+        canon, category = EVENT_TYPES.get(etype, (etype.upper(), "informational"))
+        doc = {"_id": _id, "event_type": etype, "canonical_type": canon, "recognition_category": category,
+               "event_date": event_date, "accounting_date": accounting_date,
                "amount": round(amount, 2), "currency": "INR", "source": source, "source_reference": ref,
-               "order_id": order_id, "shipment_id": shipment_id, "status": status, "confirmed": confirmed,
+               "source_record_id": ref, "order_id": order_id, "shipment_id": shipment_id, "payment_id": payment_id,
+               "status": status, "confirmed": confirmed, "reconciliation_status": recon or ("reconciled" if confirmed else "source_reported"),
                "note": note, "updated_at": now_iso()}
         fin_ops.append(doc)
 
@@ -484,13 +508,30 @@ async def rebuild_events(start_iso: str = "2015-01-01", end_iso: str = None):
                "updated_at": now_iso()}
         cash_ops.append(doc)
 
+    # order lifecycle events — straight from the profit engine's authoritative order ledger
+    import profit_engine
+    ledger, _s, _m, _shop = await profit_engine.load_ledger()
+    for o in ledger:
+        ref, oid = o["order_key"], o["channel_order_id"]
+        sid = ",".join(o["shipment_ids"]) or None
+        if o.get("order_date"):
+            fin("order_created", o["order_date"][:10], o["order_date"][:10], o["full_value"] or 0, o["value_source"], ref,
+                order_id=oid, shipment_id=sid, status=o["outcome"], note="Order placed — NOT revenue.")
+        if o["outcome"] == "delivered" and o["outcome_date"] and o["realized_value"] is not None:
+            fin("order_delivered", o["outcome_date"], o["outcome_date"], o["realized_value"], o["value_source"], ref,
+                order_id=oid, shipment_id=",".join(o["delivered_shipment_ids"]), status="delivered", recon="reconciled",
+                note="Realized revenue — actual delivery date.")
+        elif o["outcome"] == "rto" and o["outcome_date"]:
+            fin("order_rto", o["outcome_date"], o["outcome_date"], o["full_value"] or 0, o["value_source"], ref,
+                order_id=oid, shipment_id=sid, status="rto", note="RTO — revenue lost (NOT an expense).")
+        elif o["outcome"] == "cancelled" and o["outcome_date"]:
+            fin("order_cancelled", o["outcome_date"], o["outcome_date"], o["full_value"] or 0, o["value_source"], ref,
+                order_id=oid, shipment_id=sid, status="cancelled", note="Cancelled — not revenue, not an expense.")
+
     for o in states:
         od = (o.get("shipment_date") or "")[:10] or None
-        dd = (o.get("delivered_date") or "")[:10] or od
         ref = o["order_key"]
-        if o["state"] in ("BANK_RECEIVED", "REMITTED_BANK_PEND", "DELIVERED_REMIT_PEND", "PREPAID_SETTLE_NA") and o["value_available"]:
-            fin("revenue_recognized", dd, dd, o["value"], "shiprocket_population", ref,
-                order_id=o["coid"], shipment_id=o["shipment_id"], status=o["state"], confirmed=False)
+        dd = (o.get("delivered_date") or "")[:10] or od
         for fld, etype in (("forward_freight", "forward_freight"), ("rto_freight", "rto_freight"),
                            ("cod_handling_fee", "cod_handling_fee")):
             v = o.get(fld)
@@ -541,7 +582,7 @@ async def rebuild_events(start_iso: str = "2015-01-01", end_iso: str = None):
         pid = p.get("razorpay_payment_id")
         pd = p.get("created_date")
         on = p.get("shopify_order_number")
-        fin("customer_payment_captured", pd, pd, _f(p.get("amount")), "razorpay", pid, order_id=on,
+        fin("customer_payment_captured", pd, pd, _f(p.get("amount")), "razorpay", pid, order_id=on, payment_id=pid,
             status="captured", confirmed=True, note="Prepaid payment captured (not bank receipt).")
         if p.get("fee"):
             fin("razorpay_fee", pd, pd, _f(p.get("fee")), "razorpay", f"{pid}:fee", order_id=on)
@@ -551,6 +592,9 @@ async def rebuild_events(start_iso: str = "2015-01-01", end_iso: str = None):
         if p.get("settled") and p.get("net_credit"):
             cash("in", p.get("settled_date") or pd, _f(p.get("net_credit")), "razorpay_settlement",
                  f"{pid}:settle", order_id=on, status="razorpay_settled", confirmed=False, confidence=CONF_SETTLED)
+    for st_ in await db.razorpay_settlements.find({"created_date": {"$gte": start_iso[:10], "$lte": end_iso}}).to_list(100000):
+        fin("razorpay_settlement", st_.get("created_date"), st_.get("created_date"), _f(st_.get("amount")), "razorpay",
+            st_["_id"], status=st_.get("status"), note=f"Settled toward bank (UTR {st_.get('utr') or '—'}) — bank receipt NOT confirmed.")
     for r in await db.razorpay_refunds.find(
             {"created_date": {"$gte": start_iso[:10], "$lte": end_iso}}, {"_id": 0}).to_list(200000):
         fin("refund", r.get("created_date"), r.get("created_date"), _f(r.get("amount")), "razorpay",

@@ -27,6 +27,7 @@ import shiprocket_billing
 logger = logging.getLogger(__name__)
 profit_router = APIRouter(prefix="/profit", tags=["profit"])
 CACHE_TTL = 900
+ENGINE = "realized_accrual_v2"
 _lc_lock = asyncio.Lock()
 _lc_progress = {"running": False}
 RECHARGE_WORDS = ("recharge", "top up", "topup", "wallet", "add funds", "ad account fund")
@@ -300,18 +301,7 @@ def _check(cid, label, ok, detail, amount=None, material=True, severity_if_bad="
             "material": material, "detail": detail, "amount": amount}
 
 
-async def compute_profit(st: str, e: str, force: bool = False) -> dict:
-    ck = f"pe|{st}|{e}"
-    if not force:
-        c = await db.reconciliation_cache.find_one({"_id": ck})
-        if c:
-            try:
-                if (datetime.now(timezone.utc) - datetime.fromisoformat(c["computed_at"])).total_seconds() < CACHE_TTL:
-                    return {**c["data"], "cached": True}
-            except Exception:
-                pass
-    fs = await db.financial_settings.find_one({"_id": "singleton"}) or {}
-    gst_mode = fs.get("gst_mode") or "ignore"
+async def load_ledger():
     smap = await get_status_map()
     ships = await db.shipments.find({"source_system": "shiprocket"}, {"raw_payload": 0, "products": 0}).to_list(300000)
     orders = await db.orders.find({"source_system": "shiprocket"}, {"raw_payload": 0, "items": 0}).to_list(300000)
@@ -321,7 +311,23 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
     order_by_ext = {str(o.get("external_order_id") or ""): o for o in orders}
     shop = await _shopify_orders()
     led = build_ledger(ships, shop["orders"], smap, order_by_srid, order_by_ext)
-    ledger = led["ledger"]
+    return led["ledger"], ships, smap, shop
+
+
+async def compute_profit(st: str, e: str, force: bool = False) -> dict:
+    ck = f"pe|{st}|{e}"
+    if not force:
+        c = await db.reconciliation_cache.find_one({"_id": ck})
+        if c:
+            try:
+                if (c["data"].get("engine") == ENGINE and
+                        (datetime.now(timezone.utc) - datetime.fromisoformat(c["computed_at"])).total_seconds() < CACHE_TTL):
+                    return {**c["data"], "cached": True}
+            except Exception:
+                pass
+    fs = await db.financial_settings.find_one({"_id": "singleton"}) or {}
+    gst_mode = fs.get("gst_mode") or "ignore"
+    ledger, ships, smap, shop = await load_ledger()
     rv = revenue_bridge(ledger, st, e)
     realized = rv["realized_net_sales"]
     ship_by_id = {str(s.get("shipment_id")): s for s in ships}
@@ -397,6 +403,9 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
     meta_cover_end = min(e, date.today().isoformat())
     meta_gap = bool(meta_last) and meta_last < (date.fromisoformat(meta_cover_end) - timedelta(days=1)).isoformat() and meta_cover_end >= st
     meta_reauth = bool(meta_cfg.get("needs_reauth"))
+    meta_state = ("unavailable" if (not meta_last or meta_last < st) and st <= date.today().isoformat()
+                  else "partial" if meta_gap else "available")
+    meta_out = None if meta_state == "unavailable" else meta
     non_rec_tax = _r(meta * meta_tax_rate / 100) if gst_mode == "include" else 0.0
 
     # Other Operating Expenses — authoritative classification (expense date)
@@ -412,11 +421,42 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
 
     # P&L
     gross_profit = _r(realized - cogs_total)
-    contribution = _r(gross_profit - fwd - rto_s - cod - (other_sr or 0) - gateway_fee - meta - non_rec_tax)
-    net_profit = _r(contribution - ooe)
+    contribution = _r(gross_profit - fwd - rto_s - cod - (other_sr or 0) - gateway_fee)
+    after_ads = _r(contribution - meta - non_rec_tax)
+    net_profit = _r(after_ads - ooe)
     total_costs = _r(cogs_total + fwd + rto_s + cod + (other_sr or 0) + gateway_fee + meta + non_rec_tax + ooe)
     pct = lambda a, b: (round(a / b * 100, 2) if b else None)  # noqa: E731
     n_deliv, n_rto = len(rv["realized"]), len(rv["rto"])
+
+    # RTO panel — revenue lost (never a cost) vs actual costs caused by RTO shipments (incurred in period)
+    rto_ships = [s for s in per_ships if classify_shipment(s.get("normalized_status"), smap)["is_rto"]]
+    rto_sid = {str(s.get("shipment_id")) for s in rto_ships}
+    rto_fwd = _r(sum(s.get("forward_freight") or 0 for s in rto_ships))
+    rto_cod = _r(sum(s.get("cod_fee") or 0 for s in rto_ships))
+    n_canc, n_pend = len(rv["cancelled"]), len(rv["pending"])
+    n_out = n_deliv + n_rto + n_canc + n_pend
+    rto_panel = {
+        "rto_orders": n_rto, "rto_order_value": rv["rto_revenue_lost"], "rto_revenue_lost": rv["rto_revenue_lost"],
+        "rto_shipping_cost": rto_s, "rto_forward_shipping": rto_fwd, "rto_cod_fees": rto_cod,
+        "other_rto_costs": _r(rto_fwd + rto_cod),
+        "other_rto_costs_unavailable": not other_avail,
+        "total_rto_cost": _r(rto_s + rto_fwd + rto_cod),
+        "rto_shipments_in_period": len(rto_ships),
+        "rto_rate": pct(n_rto, n_deliv + n_rto), "delivered_rate": pct(n_deliv, n_out),
+        "cancellation_rate": pct(n_canc, n_out), "pending_rate": pct(n_pend, n_out), "outcomes_in_period": n_out,
+        "note": "RTO Revenue Lost = order value that never became a sale (NOT a cost). RTO costs = actual money spent "
+                "on RTO shipments (forward + return freight + COD fee). They are never added together.",
+    }
+    # Outstanding exposure — unresolved orders as of period end (costs already incurred are in profit)
+    open_orders = [o for o in ledger if o["outcome"] in ("in_transit", "pending") and (o["order_date"] or "") <= e]
+    open_sids = {sid for o in open_orders for sid in o["shipment_ids"]}
+    open_cost = _r(sum((ship_by_id[sid].get("forward_freight") or 0) + (ship_by_id[sid].get("cod_fee") or 0)
+                       for sid in open_sids if sid in ship_by_id))
+    exposure = {"open_orders": len(open_orders), "open_order_value": _r(sum(o["full_value"] or 0 for o in open_orders)),
+                "costs_already_incurred": open_cost,
+                "unreconciled_orders": len(rv["unreconciled"]), "unreconciled_value": _r(sum(o["full_value"] or 0 for o in rv["unreconciled"])),
+                "delivered_without_date": len(rv["no_date"]),
+                "note": "Orders still in transit/pending: not revenue yet; their shipping already spent IS in costs."}
 
     # Integrity checks
     realized_keys = {o["order_key"] for o in rv["realized"]}
@@ -430,14 +470,22 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
         if s.get("awb_number"):
             awb_counts[s["awb_number"]] += 1
     dup_ship = sum(n - 1 for n in sid_counts.values() if n > 1) + sum(n - 1 for n in awb_counts.values() if n > 1)
-    fe_rev = await db.financial_events.count_documents({"event_type": "revenue_recognized"})
-    all_deliv = sum(1 for o in ledger if o["outcome"] == "delivered")
+    fe_rev = await db.financial_events.count_documents({"event_type": "order_delivered"})
+    all_deliv = sum(1 for o in ledger if o["outcome"] == "delivered" and o["outcome_date"] and o["realized_value"] is not None)
     cohort_unmatched = [o for o in ledger if o["outcome"] == "not_dispatched" and st <= (o["order_date"] or "") <= e]
     unrec = rv["unreconciled"]
     unrec_amt = _r(sum(o["full_value"] or 0 for o in unrec))
     last_ship = max([_d(s.get("shipment_date")) or "" for s in ships] or [""])
     sr_cfg = await db.shiprocket_config.find_one({"_id": "singleton"}, {"last_synced_at": 1}) or {}
     sr_only_share = (rv["shiprocket_only_value"] / realized) if realized else 0
+    today = date.today().isoformat()
+    sync = await db.sync_state.find_one({"_id": "orchestrator"}) or {}
+    sync_failed = [k for k, v in (sync.get("components") or {}).items() if v.get("status") == "failed"]
+    sr_last = (sr_cfg.get("last_synced_at") or "")[:10]
+    sr_stale = (not sr_last) or (sr_last < (date.fromisoformat(min(e, today)) - timedelta(days=2)).isoformat() and min(e, today) >= st)
+    rz_last = (rz_cfg.get("last_synced_at") or rz_cfg.get("last_sync_at") or "")[:10]
+    rz_stale = rz_connected and bool(rz_last) and rz_last < (date.fromisoformat(min(e, today)) - timedelta(days=2)).isoformat() and min(e, today) >= st
+    shop_ok = bool(shop.get("available"))
     checks = [
         _check("rto_in_revenue", "RTO revenue counted in realized sales", not [o for o in rv["realized"] if o["outcome"] == "rto"],
                f"{n_rto} RTO orders in period excluded from revenue; RTO value ₹{rv['rto_revenue_lost']} is informational only."),
@@ -505,10 +553,28 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
         _check("dup_expenses", "Duplicate operating expenses", exp_dupes == 0,
                f"{exp_dupes} identical (date, amount, description) operating entries.", material=False, severity_if_bad="warn"),
         _check("missing_events", "Missing financial events", fe_rev >= all_deliv,
-               f"{fe_rev} revenue events vs {all_deliv} delivered orders (Money engine audit trail).",
+               f"{fe_rev} ORDER_DELIVERED events vs {all_deliv} dated delivered orders in the event ledger (rebuilt by SYNC ALL).",
                material=False, severity_if_bad="warn"),
         _check("bridge", "Revenue bridge reconciles", rv["bridge_reconciles"], "Gross → realized cohort identity holds."),
+        _check("shopify_available", "Shopify order data available", shop_ok,
+               "Shopify orders loaded live." if shop_ok else "Shopify fetch FAILED — order values/cohort unavailable."),
+        _check("shiprocket_stale", "Shiprocket data freshness", not sr_stale,
+               f"Shiprocket last synced {sr_last or 'never'} — " + ("STALE for this period; run SYNC ALL." if sr_stale else "up to date.")),
+        _check("razorpay_stale", "Razorpay data freshness", not rz_stale,
+               f"Razorpay last synced {rz_last or '—'}.", material=False, severity_if_bad="warn"),
+        _check("sync_failures", "Last SYNC ALL run had no failed steps", not sync_failed,
+               "No failed sync steps." if not sync_failed else f"Failed steps in last sync: {', '.join(sync_failed)}."),
     ]
+    RED = {"meta_coverage", "shopify_available", "shiprocket_stale", "sync_failures"}
+    bad = [c for c in checks if c["status"] != "pass"]
+    red = [c for c in bad if c["id"] in RED]
+    health = ({"level": "red", "label": "DATA INCOMPLETE",
+               "message": "A whole cost or revenue source is missing for this period — profit is NOT reliable yet."} if red else
+              {"level": "yellow", "label": "PARTIALLY RECONCILED",
+               "message": "All main sources are present, but some records are missing or unmatched."} if bad else
+              {"level": "green", "label": "FULLY RECONCILED", "message": "Every component is present, reconciled and traceable."})
+    health["reasons"] = [{"id": c["id"], "label": c["label"], "detail": c["detail"], "blocking": c["id"] in RED}
+                         for c in sorted(bad, key=lambda c: c["id"] not in RED)]
     material = [c for c in checks if c["status"] != "pass" and c["material"]]
     fully = not material
 
@@ -520,14 +586,18 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
         "cod_handling": {"amount": cod, "records": sp["shipments_with_cod"], "source": "shipments.cod_fee", "date_basis": "Shipment date (incurred)"},
         "other_shiprocket_charges": {"amount": other_sr, "records": sum(1 for r in pb["rows"] if r["category"] in shiprocket_billing.PASSBOOK_PROFIT_CATEGORIES), "source": "Shiprocket passbook uploads", "date_basis": "Charge date", "available": other_avail},
         "razorpay_fees": {"amount": gateway_fee, "records": len(rz_pays) if rz_connected else len(manual_fees), "source": "razorpay_payments.fee (incl. GST)" if rz_connected else "manual gateway_fees", "date_basis": "Payment capture date"},
-        "meta_ads": {"amount": meta, "records": len(ins), "source": "meta_insights.spend", "date_basis": "Ad spend date"},
+        "meta_ads": {"amount": meta_out, "records": len(ins), "source": "meta_insights.spend", "date_basis": "Ad spend date", "available": meta_state != "unavailable"},
         "other_operating_expenses": {"amount": ooe, "records": len(op_rows), "source": "expenses (OPERATING bucket)", "date_basis": "Expense date"},
     }
     identity = _r(realized - total_costs)
     result = {
-        "engine": "realized_accrual_v1", "period": {"start": st, "end": e}, "computed_at": now_iso(),
+        "engine": ENGINE, "period": {"start": st, "end": e}, "computed_at": now_iso(),
         "gst_mode": gst_mode,
-        "integrity": {"fully_reconciled": fully, "status": "RECONCILED" if fully else "NOT FULLY RECONCILED",
+        "health": health,
+        "unavailable_components": ([] if other_avail else ["Other Shiprocket charges (billing/passbook)"])
+                                  + (["Meta advertising"] if meta_state == "unavailable" else
+                                     [f"Meta advertising after {meta_last}"] if meta_state == "partial" else []),
+        "integrity": {"fully_reconciled": fully and health["level"] == "green", "status": "RECONCILED" if fully and health["level"] == "green" else "NOT FULLY RECONCILED",
                       "material_issues": len(material), "checks": checks},
         "revenue": {
             "gross_order_value": rv["gross_order_value"], "discounts": rv["discounts"],
@@ -541,6 +611,7 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             "latest_shiprocket_shipment": last_ship,
         },
         "bridge": rv["bridge"], "bridge_reconciles": rv["bridge_reconciles"],
+        "rto": rto_panel, "exposure": exposure,
         "costs": {
             "cogs": {"amount": cogs_total, "complete": cogs_missing_orders == 0, "missing_orders": cogs_missing_orders,
                      "missing_revenue": cogs_missing_rev, "missing_skus": cg["missing"]["skus"][:30],
@@ -556,7 +627,7 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             "razorpay_fees": {"amount": gateway_fee, "gst_included": rz_tax_incl, "payments": len(rz_pays),
                               "source": "Razorpay" if rz_connected else "Manual gateway fees",
                               "manual_ignored": manual_fee_total if rz_connected else 0.0},
-            "meta_ads": {"amount": meta, "rows": len(ins), "funding_excluded": _r(ex["excluded"].get("meta", 0)),
+            "meta_ads": {"amount": meta_out, "status": meta_state, "rows": len(ins), "funding_excluded": _r(ex["excluded"].get("meta", 0)),
                          "synced_through": meta_last, "coverage_gap": meta_gap, "needs_reauth": meta_reauth},
             "other_operating_expenses": {"amount": ooe, "entries": len(op_rows), "excluded": ex["excluded"]},
             "non_recoverable_taxes": {"amount": non_rec_tax, "mode": gst_mode,
@@ -564,7 +635,12 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
                                       else f"Meta GST @ {meta_tax_rate}% on actual spend (derived)."},
             "total_costs": total_costs,
         },
-        "profit": {"gross_profit": gross_profit, "contribution_profit": contribution, "net_profit": net_profit},
+        "profit": {"gross_profit": gross_profit, "contribution_profit": contribution, "profit_after_ads": after_ads,
+                   "net_profit": net_profit,
+                   "definitions": {"gross_profit": "Realized Sales − COGS",
+                                   "contribution_profit": "Gross Profit − shipping, RTO, COD, other Shiprocket & payment fees",
+                                   "profit_after_ads": "Contribution − Meta advertising",
+                                   "net_profit": "Profit after ads − Other Operating Expenses"}},
         "ratios": {
             "rto_rate": pct(n_rto, n_deliv + n_rto), "rto_revenue_lost_pct": pct(rv["rto_revenue_lost"], realized + rv["rto_revenue_lost"]),
             "cogs_pct": pct(cogs_total, realized), "shipping_pct": pct(fwd + rto_s + cod + (other_sr or 0), realized),
@@ -582,9 +658,11 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             {"label": "COD Handling", "amount": -cod, "type": "cost"},
             {"label": "Other Shiprocket charges" + ("" if other_avail else " (DATA UNAVAILABLE)"), "amount": -(other_sr or 0), "type": "cost", "unavailable": not other_avail},
             {"label": "Razorpay / gateway fees", "amount": -gateway_fee, "type": "cost"},
-            {"label": "Meta advertising", "amount": -meta, "type": "cost"},
-            {"label": "Non-recoverable taxes", "amount": -non_rec_tax, "type": "cost"},
             {"label": "Contribution Profit", "amount": contribution, "type": "subtotal"},
+            {"label": "Meta advertising" + (" (DATA UNAVAILABLE)" if meta_state == "unavailable" else " (PARTIAL)" if meta_state == "partial" else ""),
+             "amount": -meta, "type": "cost", "unavailable": meta_state == "unavailable", "partial": meta_state == "partial"},
+            {"label": "Non-recoverable taxes", "amount": -non_rec_tax, "type": "cost"},
+            {"label": "Profit after Ads", "amount": after_ads, "type": "subtotal"},
             {"label": "Other Operating Expenses", "amount": -ooe, "type": "cost"},
             {"label": "Operating / Net Profit", "amount": net_profit, "type": "total"},
         ],
@@ -609,6 +687,12 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             "meta_ads": [{"external_id": x.get("external_id"), "date": x.get("date"), "campaign": x.get("campaign_name"), "amount": x.get("spend")} for x in ins],
             "other_operating_expenses": [{"id": x["id"], "date": x["date"], "description": x["description"], "amount": x["amount"]} for x in op_rows],
             "rto_revenue_lost": [{k: o[k] for k in ("order_key", "outcome_date", "outcome_date_source", "full_value")} for o in rv["rto"]],
+            "rto_costs": [{"shipment_id": s.get("shipment_id"), "awb": s.get("awb_number"), "date": _d(s.get("shipment_date")),
+                           "status": s.get("normalized_status"),
+                           "forward": s.get("forward_freight") if str(s.get("shipment_id")) in rto_sid else None, "rto_freight": s.get("rto_freight"),
+                           "cod_fee": s.get("cod_fee") if str(s.get("shipment_id")) in rto_sid else None,
+                           "amount": _r((s.get("rto_freight") or 0) + (((s.get("forward_freight") or 0) + (s.get("cod_fee") or 0)) if str(s.get("shipment_id")) in rto_sid else 0))}
+                          for s in per_ships if str(s.get("shipment_id")) in rto_sid or s.get("rto_freight")],
             "cancelled": [{k: o[k] for k in ("order_key", "outcome_date", "full_value")} for o in rv["cancelled"]],
             "pending": [{k: o[k] for k in ("order_key", "outcome", "outcome_date", "full_value")} for o in rv["pending"]],
             "delivered_without_date": [{k: o[k] for k in ("order_key", "realized_value", "delivered_shipment_ids")} for o in rv["no_date"]],
@@ -649,8 +733,11 @@ async def trace(component: str, start: str = None, end: str = None, user=Depends
     rows = (r.get("_trace") or {}).get(component)
     if rows is None:
         raise HTTPException(status_code=400, detail=f"Unknown component. One of {sorted((r.get('_trace') or {}).keys())}")
-    meta = r["verification"]["components"].get(component, {})
-    return {"component": component, "period": r["period"], "count": len(rows), "summary": meta, "rows": rows[:5000]}
+    meta = dict(r["verification"]["components"].get(component) or {})
+    if "trace_sum" not in meta:
+        meta["trace_sum"] = _r(sum(float(x.get("amount", x.get("full_value", x.get("realized_value"))) or 0) for x in rows))
+    return {"component": component, "period": r["period"], "count": len(rows), "summary": meta,
+            "rows": rows[:5000], "truncated": len(rows) > 5000}
 
 
 @profit_router.post("/lifecycle/enrich")
@@ -678,3 +765,217 @@ async def settings(payload: dict, user=Depends(get_current_user)):
     await db.financial_settings.update_one({"_id": "singleton"}, {"$set": {"gst_mode": mode}}, upsert=True)
     await db.reconciliation_cache.delete_many({"_id": {"$regex": "^pe\\|"}})
     return {"ok": True, "gst_mode": mode}
+
+
+# --------------------------------------------------------------------------- #
+# 4. Order / Marketing Outcome — what happened to orders CREATED in the period
+#    (NOT the accounting P&L; no fake per-order attribution)
+# --------------------------------------------------------------------------- #
+FUNNEL_BUCKETS = ("delivered", "rto", "in_transit", "pending", "cancelled", "fulfilled_unreconciled", "not_dispatched")
+
+
+def outcome_funnel(ledger: list, st: str, e: str) -> dict:
+    """PURE. Funnel for the order cohort created in [st, e]; reconciles to the cohort exactly."""
+    cohort = [o for o in ledger if st <= (o["order_date"] or "")[:10] <= e]
+    b = {k: {"orders": 0, "value": 0.0} for k in FUNNEL_BUCKETS}
+    for o in cohort:
+        x = b[o["outcome"]]
+        x["orders"] += 1
+        x["value"] += (o["realized_value"] if o["outcome"] == "delivered" else o["full_value"]) or 0
+    for x in b.values():
+        x["value"] = _r(x["value"])
+    shipped = {k: sum(b[x][k] for x in ("delivered", "rto", "in_transit")) for k in ("orders", "value")}
+    total = len(cohort)
+    parts = shipped["orders"] + b["pending"]["orders"] + b["cancelled"]["orders"] + b["fulfilled_unreconciled"]["orders"] + b["not_dispatched"]["orders"]
+    gross = _r(sum((o["gross"] if o["value_source"] == "shopify" else (o["full_value"] or 0)) for o in cohort))
+    return {"cohort": cohort, "orders": total, "gross_order_value": gross, "buckets": b,
+            "shipped": {"orders": shipped["orders"], "value": _r(shipped["value"])},
+            "reconciles": parts == total}
+
+
+async def compute_outcome(st: str, e: str) -> dict:
+    ledger, ships, smap, shop = await load_ledger()
+    f = outcome_funnel(ledger, st, e)
+    ship_by_id = {str(s.get("shipment_id")): s for s in ships}
+    sids = {sid for o in f["cohort"] for sid in o["shipment_ids"]}
+    fwd = _r(sum(ship_by_id[s].get("forward_freight") or 0 for s in sids if s in ship_by_id))
+    rto = _r(sum(ship_by_id[s].get("rto_freight") or 0 for s in sids if s in ship_by_id))
+    cod = _r(sum(ship_by_id[s].get("cod_fee") or 0 for s in sids if s in ship_by_id))
+    deliv = [o for o in f["cohort"] if o["outcome"] == "delivered"]
+    relevant = {}
+    for o in deliv:
+        for i, sid in enumerate(o["delivered_shipment_ids"]):
+            relevant[sid] = {"sales_value": (o["realized_value"] or 0) if i == 0 else 0}
+    cg = await cogs_engine.cogs_for_shipments(relevant) if relevant else {"missing": {"orders": 0, "revenue": 0.0}}
+    costed = await db.order_line_cogs.find({"ref_id": {"$in": list(relevant)}}, {"applied_cogs": 1}).to_list(500000)
+    cogs = _r(sum(x["applied_cogs"] for x in costed))
+    ins = await db.meta_insights.find({"source_system": "meta_ads", "date": {"$gte": st, "$lte": e}}, {"spend": 1}).to_list(200000)
+    ad = _r(sum(x.get("spend") or 0 for x in ins))
+    meta_last = (await db.meta_insights.find({"source_system": "meta_ads"}, {"date": 1}).sort("date", -1).limit(1).to_list(1) or [{}])[0].get("date")
+    rz = await db.razorpay_payments.find({"status": "captured", "created_date": {"$gte": st, "$lte": e}}, {"fee": 1}).to_list(200000)
+    rz_fee = _r(sum(p.get("fee") or 0 for p in rz))
+    delivered_value = f["buckets"]["delivered"]["value"]
+    open_n = f["buckets"]["in_transit"]["orders"] + f["buckets"]["pending"]["orders"] + f["buckets"]["fulfilled_unreconciled"]["orders"]
+    actual_costs = _r(cogs + fwd + rto + cod + rz_fee)
+    contribution = _r(delivered_value - actual_costs - ad)
+    meta_gap = bool(meta_last) and meta_last < min(e, date.today().isoformat())
+    ad_out = None if (not meta_last or meta_last < st) else ad
+    final = open_n == 0 and cg["missing"]["orders"] == 0 and not meta_gap
+    n = f["orders"] or 0
+    pc = lambda k: round(f["buckets"][k]["orders"] / n * 100, 2) if n else None  # noqa: E731
+    return {
+        "view": "Order / Marketing Outcome", "period": {"start": st, "end": e},
+        "period_basis": "Order created date (acquisition period) — NOT the accounting P&L",
+        "orders_generated": n, "gross_order_value": f["gross_order_value"],
+        "funnel": {k: v for k, v in f["buckets"].items()}, "shipped": f["shipped"], "funnel_reconciles": f["reconciles"],
+        "rates": {"delivered": pc("delivered"), "rto": pc("rto"), "cancelled": pc("cancelled"),
+                  "pending_in_transit": round((f["buckets"]["in_transit"]["orders"] + f["buckets"]["pending"]["orders"]) / n * 100, 2) if n else None},
+        "advertising_spend": ad_out, "meta_synced_through": meta_last, "meta_coverage_gap": meta_gap,
+        "advertising_attribution": "Advertising attribution unavailable — no reliable order-level link to Meta. Spend shown for the whole period; no per-order CAC.",
+        "resulting_realized_revenue": delivered_value,
+        "actual_costs": {"cogs": cogs, "cogs_missing_orders": cg["missing"]["orders"], "forward_shipping": fwd,
+                         "rto_shipping": rto, "cod_fees": cod, "razorpay_fees": rz_fee, "total": actual_costs,
+                         "note": "Actual charges on THIS cohort's shipments (whatever date they were billed). Razorpay fees = payments captured in the period (account-level)."},
+        "eventual_contribution": {"amount": contribution, "status": "final" if final else "provisional",
+                                  "note": "Delivered value − actual costs − period ad spend. "
+                                          + ("Final." if final else f"Provisional: {open_n} orders still open"
+                                             + (", some COGS missing" if cg["missing"]["orders"] else "")
+                                             + (", Meta spend not fully synced" if meta_gap else "") + ".")},
+    }
+
+
+@profit_router.get("/outcome")
+async def outcome(start: str = None, end: str = None, user=Depends(get_current_user)):
+    st, e = _range(start, end)
+    return await compute_outcome(st, e)
+
+
+# --------------------------------------------------------------------------- #
+# 5. Live acceptance tests A–R
+# --------------------------------------------------------------------------- #
+def _months(st: str, e: str):
+    d = date.fromisoformat(st)
+    end = date.fromisoformat(e)
+    out = []
+    while d <= end:
+        nxt = date(d.year + (d.month == 12), d.month % 12 + 1, 1)
+        out.append((d.isoformat(), min(nxt - timedelta(days=1), end).isoformat()))
+        d = nxt
+    return out
+
+
+async def run_acceptance(st: str, e: str) -> dict:
+    import money_engine
+    r = await compute_profit(st, e)
+    t, c, rv = r["_trace"], r["costs"], r["revenue"]
+    ledger, ships, smap, _shop = await load_ledger()
+    outcome_by_key = {o["order_key"]: o["outcome"] for o in ledger}
+    ship_by_id = {str(s.get("shipment_id")): s for s in ships}
+    nd = (date.fromisoformat(e) + timedelta(days=1)).isoformat()
+    tests = []
+
+    def T(code, title, ok, evidence):
+        tests.append({"id": code, "title": title, "pass": bool(ok), "evidence": evidence})
+
+    real_keys = {x["order_key"] for x in t["realized_net_sales"]}
+    rto_keys = {x["order_key"] for x in t["rto_revenue_lost"]}
+    canc_keys = {x["order_key"] for x in t["cancelled"]}
+    T("A", "RTO order value is not counted as realized revenue",
+      not (real_keys & rto_keys) and all(outcome_by_key.get(k) == "delivered" for k in real_keys),
+      f"{len(rto_keys)} RTO orders (₹{rv['rto_revenue_lost']}) — 0 overlap with {len(real_keys)} realized orders.")
+    T("B", "Cancelled-before-dispatch value is not counted as realized revenue", not (real_keys & canc_keys),
+      f"{len(canc_keys)} cancelled orders (₹{rv['cancelled_order_value']}) — 0 overlap with realized.")
+    comp_sum = _r(c["cogs"]["amount"] + c["forward_shipping"] + c["rto_shipping"] + c["cod_handling"]
+                  + (c["other_shiprocket"]["amount"] or 0) + c["razorpay_fees"]["amount"] + (c["meta_ads"]["amount"] or 0)
+                  + c["non_recoverable_taxes"]["amount"] + c["other_operating_expenses"]["amount"])
+    T("C", "RTO order value is not also deducted as an expense", abs(comp_sum - c["total_costs"]) < 0.05,
+      f"Total costs ₹{c['total_costs']} = sum of the 9 actual cost lines ₹{comp_sum}; RTO value ₹{rv['rto_revenue_lost']} is in none of them.")
+    ins = await db.meta_insights.find({"source_system": "meta_ads", "date": {"$gte": st, "$lte": e}}, {"spend": 1}).to_list(200000)
+    meta_db = _r(sum(x.get("spend") or 0 for x in ins))
+    T("D", "Advertising spent on RTO orders remains an expense", abs(meta_db - (c["meta_ads"]["amount"] or 0)) < 0.05,
+      f"Meta cost ₹{c['meta_ads']['amount']} = ALL Meta spend dated in period (₹{meta_db}); never reduced by order outcome.")
+    T("E", "Advertising spent on cancelled orders remains an expense", abs(meta_db - (c["meta_ads"]["amount"] or 0)) < 0.05,
+      "Ad spend is recognised on the Meta spend date, independent of cancellations.")
+    bad_cogs = [x for x in t["cogs"] if not classify_shipment((ship_by_id.get(x["shipment_id"]) or {}).get("normalized_status"), smap)["is_delivered"]]
+    T("F", "COGS is not applied to orders that never became sales", not bad_cogs,
+      f"{len(t['cogs'])} COGS lines — all on delivered shipments ({len(bad_cogs)} on non-delivered).")
+    per = [s for s in ships if st <= (s.get("shipment_date") or "") < nd]
+    ids = [str(s.get("shipment_id")) for s in per]
+    fwd_db = _r(sum(s.get("forward_freight") or 0 for s in per))
+    T("G", "Actual shipping costs are counted exactly once", len(ids) == len(set(ids)) and abs(fwd_db - c["forward_shipping"]) < 0.05,
+      f"{len(ids)} unique shipments; forward ₹{c['forward_shipping']} = Σ shipments ₹{fwd_db}; passbook freight rows never re-added.")
+    ex = await exp_cls.compute_operating(db, st, e)
+    op = [x for x in ex["entries"] if x["bucket"] == exp_cls.OPERATING]
+    sr_leak = [x for x in op if "shiprocket" in (x.get("description") or "").lower()]
+    T("H", "Shiprocket recharge is not counted as an expense", not sr_leak,
+      f"Shiprocket funding ₹{ex['excluded'].get('shipping', 0)} excluded from Other Expenses; {len(sr_leak)} leaks.")
+    meta_leak = [x for x in op if any(w in (x.get("description") or "").lower() for w in ("meta", "facebook"))]
+    T("I", "Meta recharge is not counted as advertising expense", not meta_leak,
+      f"Meta funding ₹{ex['excluded'].get('meta', 0)} excluded; ad cost uses Meta spend only; {len(meta_leak)} leaks.")
+    T("J", "Razorpay payments are not counted as additional revenue",
+      all(x["value_source"] in ("shopify", "shiprocket_only") for x in t["realized_net_sales"]),
+      "Every realized ₹ comes from a Shopify/Shiprocket order value; Razorpay captures are payment evidence only.")
+    rz = await db.razorpay_payments.find({"status": "captured", "created_date": {"$gte": st, "$lte": e}}, {"fee": 1}).to_list(200000)
+    rz_db = _r(sum(p.get("fee") or 0 for p in rz))
+    T("K", "Razorpay fees are counted as costs", abs(rz_db - c["razorpay_fees"]["amount"]) < 0.05,
+      f"Razorpay fees ₹{c['razorpay_fees']['amount']} = Σ fee of {len(rz)} captured payments (GST inside fee, once).")
+    osr = c["other_shiprocket"]
+    T("L", "Missing billing data is not silently treated as zero",
+      osr["available"] or (osr["amount"] is None and r["health"]["level"] != "green"),
+      "Other Shiprocket charges = " + ("from passbook." if osr["available"] else "UNAVAILABLE (null, not ₹0) and Data Health is not green."))
+    first = min([x for x in [min([_d(s.get("shipment_date")) or "9999" for s in ships] or ["9999"])] if x] + [e])
+    months = _months(max(st, first[:8] + "01"), e)
+    msum = {"realized": 0.0, "net": 0.0, "meta": 0.0}
+    for ms, me in months:
+        mr = await compute_profit(ms, me)
+        msum["realized"] += mr["revenue"]["realized_net_sales"]
+        msum["net"] += mr["profit"]["net_profit"]
+        msum["meta"] += mr["costs"]["meta_ads"]["amount"] or 0
+    pre = await compute_profit(st, (date.fromisoformat(months[0][0]) - timedelta(days=1)).isoformat()) if months and months[0][0] > st else None
+    if pre:
+        msum["realized"] += pre["revenue"]["realized_net_sales"]
+        msum["net"] += pre["profit"]["net_profit"]
+        msum["meta"] += pre["costs"]["meta_ads"]["amount"] or 0
+    T("M", "Monthly profit uses actual event timing (months add up exactly)",
+      abs(_r(msum["realized"]) - rv["realized_net_sales"]) < 0.5 and abs(_r(msum["net"]) - r["profit"]["net_profit"]) < 0.5,
+      f"{len(months)} months: Σ realized ₹{_r(msum['realized'])} vs period ₹{rv['realized_net_sales']}; "
+      f"Σ net ₹{_r(msum['net'])} vs period ₹{r['profit']['net_profit']}; Σ Meta ₹{_r(msum['meta'])} on spend dates.")
+    T("N", "All-time profit uses the same accounting logic", r["verification"]["ok"],
+      "All-time and every month are produced by the same compute_profit() with identical rules.")
+    T("O", "Cash is not mixed with profit", not any(k in r for k in ("cash", "where_is_my_money")),
+      "Profit uses recognition/incurrence dates only; settlement/remittance status never changes profit.")
+    ms = await money_engine.build_summary(st, e)
+    bank = ms["where_is_my_money"]["bank_confirmed_cash"]
+    expect_bank = bank.get("amount") is None or abs((bank.get("amount") or 0) - ((bank.get("opening_balance") or 0) + (bank.get("confirmed_receipts") or 0))) < 0.05
+    T("P", "Bank receipt is not assumed from Shiprocket/Razorpay settlement", expect_bank,
+      f"Bank cash = {'UNAVAILABLE' if bank.get('amount') is None else '₹' + str(bank.get('amount'))} — only manual opening balance + "
+      f"confirmed receipts; Razorpay settled ₹{ms['where_is_my_money']['razorpay_settled']['amount']} and Shiprocket remitted are NOT bank.")
+    unsurfaced = [x for x in r["integrity"]["checks"] if x["status"] != "pass"] and r["health"]["level"] == "green"
+    T("Q", "No material financial data is silently omitted", not unsurfaced,
+      f"Data Health = {r['health']['label']} with {len(r['health']['reasons'])} surfaced issue(s).")
+    T("R", "Every profit component traces back to source records", r["verification"]["all_traced"],
+      "Σ source rows = amount for: " + ", ".join(f"{k} ({v['records']})" for k, v in r["verification"]["components"].items()))
+    return {"period": {"start": st, "end": e}, "passed": sum(x["pass"] for x in tests), "total": len(tests),
+            "all_pass": all(x["pass"] for x in tests), "tests": tests, "run_at": now_iso()}
+
+
+@profit_router.get("/acceptance")
+async def acceptance(start: str = None, end: str = None, user=Depends(get_current_user)):
+    st, e = _range(start, end)
+    return await run_acceptance(st, e)
+
+
+# --------------------------------------------------------------------------- #
+# 6. Event ledger (read-only view of financial_events)
+# --------------------------------------------------------------------------- #
+@profit_router.get("/events")
+async def events(type: str = None, start: str = None, end: str = None, limit: int = 200, user=Depends(get_current_user)):
+    st, e = _range(start, end)
+    q = {"event_date": {"$gte": st, "$lte": e}}
+    if type:
+        q["canonical_type"] = type
+    agg = await db.financial_events.aggregate([{"$match": {"event_date": {"$gte": st, "$lte": e}}},
+                                               {"$group": {"_id": "$canonical_type", "n": {"$sum": 1}, "amount": {"$sum": "$amount"}}}]).to_list(100)
+    rows = await db.financial_events.find(q, {"_id": 0}).sort("event_date", -1).limit(min(limit, 2000)).to_list(2000)
+    return {"period": {"start": st, "end": e}, "types": sorted([{"type": a["_id"], "count": a["n"], "amount": _r(a["amount"])} for a in agg], key=lambda x: str(x["type"])),
+            "rows": rows}

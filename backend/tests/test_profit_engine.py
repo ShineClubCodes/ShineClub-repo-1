@@ -81,3 +81,22 @@ def test_tracking_dates_parse():
     d = _dates_from_tracking(td)
     assert d["lc_delivered_date"] == "2026-05-09" and d["lc_pickup_date"] == "2026-05-07"
     assert d["lc_rto_delivered_date"] is None and d["lc_rto_initiated_date"] == "2026-05-08"
+
+
+def test_outcome_funnel_reconciles_and_buckets():
+    from profit_engine import outcome_funnel
+    mk = lambda k, out, d, v: {"order_key": k, "outcome": out, "order_date": d, "realized_value": v, "full_value": v,  # noqa: E731
+                               "gross": v, "value_source": "shopify", "shipment_ids": []}
+    led = [mk("1", "delivered", "2026-09-10", 100), mk("2", "rto", "2026-09-11", 200), mk("3", "cancelled", "2026-09-12", 50),
+           mk("4", "in_transit", "2026-09-13", 70), mk("5", "pending", "2026-09-14", 30), mk("6", "delivered", "2026-08-01", 999)]
+    f = outcome_funnel(led, "2026-09-01", "2026-09-30")
+    assert f["orders"] == 5 and f["reconciles"]
+    assert f["shipped"]["orders"] == 3 and f["shipped"]["value"] == 370
+    assert f["buckets"]["cancelled"]["value"] == 50 and f["gross_order_value"] == 450
+
+
+def test_month_partition_covers_range_exactly():
+    from profit_engine import _months
+    m = _months("2026-09-08", "2026-10-07")
+    assert m == [("2026-09-08", "2026-09-30"), ("2026-10-01", "2026-10-07")]
+    assert _months("2026-12-15", "2027-01-02") == [("2026-12-15", "2026-12-31"), ("2027-01-01", "2027-01-02")]

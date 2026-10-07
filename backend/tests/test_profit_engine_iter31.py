@@ -81,7 +81,7 @@ def test_accounting_identity(all_report):
     cod = costs["cod_handling"]
     other_sr = costs["other_shiprocket"]["amount"] or 0
     rzp = costs["razorpay_fees"]["amount"]
-    meta = costs["meta_ads"]["amount"]
+    meta = costs["meta_ads"]["amount"] or 0
     ooe = costs["other_operating_expenses"]["amount"]
     taxes = costs["non_recoverable_taxes"]["amount"]
     total = costs["total_costs"]
@@ -90,8 +90,9 @@ def test_accounting_identity(all_report):
     net = r["profit"]["net_profit"]
     assert abs(total - (cogs + fwd + rto + cod + other_sr + rzp + meta + ooe + taxes)) < EPS
     assert abs(gross_profit - (realized - cogs)) < EPS
-    assert abs(contrib - (gross_profit - fwd - rto - cod - other_sr - rzp - meta - taxes)) < EPS
-    assert abs(net - (contrib - ooe)) < EPS
+    assert abs(contrib - (gross_profit - fwd - rto - cod - other_sr - rzp)) < EPS
+    assert abs(r["profit"]["profit_after_ads"] - (contrib - meta - taxes)) < EPS
+    assert abs(net - (r["profit"]["profit_after_ads"] - ooe)) < EPS
     assert abs(realized - total - net) < EPS
 
 

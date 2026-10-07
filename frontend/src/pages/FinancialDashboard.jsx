@@ -9,23 +9,14 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { toast } from "sonner";
 import { Loader2, TriangleAlert, Info, Trash2, Calculator } from "lucide-react";
 import { ProfitEngine } from "@/components/ProfitEngine";
+import { SimpleProfit } from "@/components/profit/SimpleProfit";
+import { OutcomeView } from "@/components/profit/OutcomeView";
+import { EventLedger } from "@/components/profit/EventLedger";
+import { PERIOD_PRESETS, periodRange, periodLabel, isoLocal } from "@/lib/periods";
 
 const inr = (n) => (n === null || n === undefined) ? "N/A" : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const NA = <span className="text-slate-600 italic">N/A</span>;
 
-function period(preset) {
-  const t = new Date(); const iso = (d) => d.toISOString().slice(0, 10);
-  const s = new Date(t);
-  if (preset === "today") return [iso(t), iso(t)];
-  if (preset === "week") { s.setDate(t.getDate() - t.getDay()); return [iso(s), iso(t)]; }
-  if (preset === "month") return [iso(new Date(t.getFullYear(), t.getMonth(), 1)), iso(t)];
-  if (preset === "last_month") return [iso(new Date(t.getFullYear(), t.getMonth() - 1, 1)), iso(new Date(t.getFullYear(), t.getMonth(), 0))];
-  if (preset === "last3") { s.setMonth(t.getMonth() - 3); return [iso(s), iso(t)]; }
-  if (preset === "last6") { s.setMonth(t.getMonth() - 6); return [iso(s), iso(t)]; }
-  if (preset === "year") return [iso(new Date(t.getFullYear(), 0, 1)), iso(t)];
-  return ["2024-01-01", "2026-12-31"];
-}
-const PRESETS = [["today", "Today"], ["week", "This Week"], ["month", "This Month"], ["last_month", "Last Month"], ["last3", "Last 3M"], ["last6", "Last 6M"], ["year", "This Year"], ["all", "All"]];
 const BASES = [["order_date", "Order Date"], ["delivery_date", "Delivery Date"], ["rto_date", "RTO Date"]];
 
 function KPI({ l, v, sub, accent, testid }) {
@@ -171,10 +162,15 @@ function Settings() {
 
 export default function FinancialDashboard() {
   const [preset, setPreset] = useState("all");
+  const [custom, setCustom] = useState({ start: isoLocal(new Date(Date.now() - 29 * 864e5)), end: isoLocal(new Date()) });
   const [basis, setBasis] = useState("order_date");
   const [tab, setTab] = useState("profit");
-  const [start, end] = period(preset);
-  const { data, isLoading } = useQuery({ queryKey: ["fin-report", start, end, basis], queryFn: async () => (await api.get("/finance/report", { params: { start, end, date_basis: basis } })).data });
+  const [advanced, setAdvanced] = useState(false);
+  const [start, end] = periodRange(preset, custom);
+  const label = periodLabel(preset, start, end);
+  const ADV = ["engine", "dashboard", "reconciliation", "events", "settings"];
+  const TAB_LABEL = { profit: "Profit", outcome: "Order / Marketing Outcome", engine: "Profit Engine (detail)", dashboard: "Dashboard", reconciliation: "Reconciliation", events: "Event Ledger", settings: "Settings" };
+  const { data, isLoading } = useQuery({ queryKey: ["fin-report", start, end, basis], queryFn: async () => (await api.get("/finance/report", { params: { start, end, date_basis: basis } })).data, enabled: ["dashboard", "reconciliation"].includes(tab) });
   const { data: recon } = useQuery({ queryKey: ["fin-recon", start, end], queryFn: async () => (await api.get("/finance/reconciliation-orders", { params: { start, end } })).data, enabled: tab === "reconciliation" });
   const { data: audit } = useQuery({ queryKey: ["fin-audit", start, end], queryFn: async () => (await api.get("/finance/expense-audit", { params: { start, end } })).data, enabled: tab === "dashboard" });
 
@@ -189,17 +185,33 @@ export default function FinancialDashboard() {
           <p className="text-sm text-slate-500">Realized (delivered) sales · Shopify + Shiprocket lifecycle · actual Shiprocket, Razorpay & Meta costs · internal COGS & expenses</p></div>
       </div>
 
+      <div className="space-y-2" data-testid="fin-period-bar">
+        <div className="flex flex-wrap items-center gap-2">
+          {PERIOD_PRESETS.map(([id, l]) => <Button key={id} size="sm" variant={preset === id ? "default" : "outline"} onClick={() => setPreset(id)} className={preset === id ? "bg-slate-200 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`fin-period-${id}`}>{l}</Button>)}
+          {preset === "custom" && <>
+            <Input type="date" value={custom.start} max={custom.end} onChange={(e) => setCustom({ ...custom, start: e.target.value })} className="h-8 w-40 bg-[#0f1219] border-white/10 text-xs" data-testid="fin-custom-start" />
+            <span className="text-slate-500 text-xs">to</span>
+            <Input type="date" value={custom.end} min={custom.start} onChange={(e) => setCustom({ ...custom, end: e.target.value })} className="h-8 w-40 bg-[#0f1219] border-white/10 text-xs" data-testid="fin-custom-end" />
+          </>}
+        </div>
+        <p className="text-sm font-medium text-slate-100" data-testid="fin-period-label">{label}</p>
+      </div>
+
       <div className="flex flex-wrap items-center gap-2">
-        {["profit", "dashboard", "reconciliation", "settings"].map((t) => <Button key={t} size="sm" variant={tab === t ? "default" : "outline"} onClick={() => setTab(t)} className={tab === t ? "bg-amber-400 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`fin-tab-${t}`}>{t === "profit" ? "Profit Engine" : t[0].toUpperCase() + t.slice(1)}</Button>)}
-        <span className="mx-2 h-5 w-px bg-white/10" />
-        {PRESETS.map(([id, l]) => <Button key={id} size="sm" variant={preset === id ? "default" : "outline"} onClick={() => setPreset(id)} className={preset === id ? "bg-slate-200 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`fin-period-${id}`}>{l}</Button>)}
-        {tab !== "profit" && <><span className="mx-1 text-xs text-slate-500">Date basis:</span>
+        {["profit", "outcome"].map((t) => <Button key={t} size="sm" variant={tab === t ? "default" : "outline"} onClick={() => setTab(t)} className={tab === t ? "bg-amber-400 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`fin-tab-${t}`}>{TAB_LABEL[t]}</Button>)}
+        <Button size="sm" variant="ghost" onClick={() => { setAdvanced(!advanced); if (advanced && ADV.includes(tab)) setTab("profit"); }} className="h-8 text-slate-400" data-testid="fin-advanced-toggle">{advanced ? "Hide advanced ▴" : "Advanced ▾"}</Button>
+        {advanced && ADV.map((t) => <Button key={t} size="sm" variant={tab === t ? "default" : "outline"} onClick={() => setTab(t)} className={tab === t ? "bg-amber-400 text-black h-8" : "border-white/10 text-slate-400 h-8"} data-testid={`fin-tab-${t}`}>{TAB_LABEL[t]}</Button>)}
+        {["dashboard", "reconciliation"].includes(tab) && <><span className="mx-1 text-xs text-slate-500">Date basis:</span>
         <select value={basis} onChange={(e) => setBasis(e.target.value)} className="h-8 rounded-md bg-[#0f1219] border border-white/10 text-slate-300 text-xs px-2" data-testid="fin-date-basis">
           {BASES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select></>}
       </div>
 
-      {tab === "profit" ? <ProfitEngine start={start} end={end} /> : tab === "settings" ? <Settings /> : isLoading || !data ? (
+      {tab === "profit" ? <SimpleProfit start={start} end={end} label={label} />
+        : tab === "outcome" ? <OutcomeView start={start} end={end} label={label} />
+        : tab === "engine" ? <ProfitEngine start={start} end={end} />
+        : tab === "events" ? <EventLedger start={start} end={end} />
+        : tab === "settings" ? <Settings /> : isLoading || !data ? (
         <div className="grid place-items-center h-40 text-slate-400"><Loader2 className="h-6 w-6 animate-spin" /></div>
       ) : tab === "reconciliation" ? (
         <Card className="bg-[#141821] border-white/5 overflow-hidden" data-testid="fin-recon-table">

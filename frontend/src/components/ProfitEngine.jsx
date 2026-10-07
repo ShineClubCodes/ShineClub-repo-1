@@ -76,7 +76,7 @@ function Checks({ checks }) {
   );
 }
 
-function TraceDialog({ comp, period, onClose }) {
+export function TraceDialog({ comp, period, onClose }) {
   const { data, isLoading } = useQuery({ queryKey: ["pe-trace", comp, period.start, period.end], enabled: !!comp,
     queryFn: async () => (await api.get("/profit/trace", { params: { component: comp, start: period.start, end: period.end } })).data });
   const cols = data?.rows?.[0] ? Object.keys(data.rows[0]).slice(0, 7) : [];

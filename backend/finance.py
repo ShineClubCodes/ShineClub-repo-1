@@ -708,7 +708,7 @@ async def report(start: str = None, end: str = None, date_basis: str = None, use
         "profitability": {
             "net_sales": net_sales, "net_sales_available": net_sales_available,
             "cogs": cogs_total, "forward_shipping": forward, "rto_shipping": rto_ship,
-            "advertising": round(pe["costs"]["meta_ads"]["amount"] + pe["costs"]["non_recoverable_taxes"]["amount"], 2),
+            "advertising": round((pe["costs"]["meta_ads"]["amount"] or 0) + pe["costs"]["non_recoverable_taxes"]["amount"], 2),
             "cod_handling_fee": cod_handling_fee, "gateway_fees": gateway_fees,
             "freight_gst": freight_gst,
             "cod_remitted_uploaded": cod_remitted,
