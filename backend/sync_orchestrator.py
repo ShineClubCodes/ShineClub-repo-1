@@ -53,6 +53,7 @@ STEPS = [
 
 
 async def _set(patch: dict):
+    patch.setdefault("heartbeat_at", now_iso())
     await db.sync_state.update_one({"_id": STATE_ID}, {"$set": patch}, upsert=True)
 
 
@@ -250,10 +251,30 @@ async def _run_all():
 @sync_all_router.post("/all")
 async def sync_all(user=Depends(get_current_user)):
     """ONE button — full production reconciliation across every integration."""
-    if _orch_lock.locked():
-        raise HTTPException(status_code=409, detail="A full sync is already running")
+    # Cross-replica lock (production runs >1 replica; an in-process lock is not enough).
+    # Stale locks (process killed mid-sync) are stolen after 10 min without a heartbeat.
+    from datetime import datetime, timezone, timedelta
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    r = await db.sync_state.update_one(
+        {"_id": STATE_ID, "$or": [{"running": {"$ne": True}}, {"heartbeat_at": {"$lt": stale}}]},
+        {"$set": {"running": True, "heartbeat_at": now_iso()}})
+    if r.modified_count == 0:
+        cur = await db.sync_state.find_one({"_id": STATE_ID}, {"running": 1})
+        if cur and cur.get("running"):
+            raise HTTPException(status_code=409, detail="A full sync is already running")
+        await db.sync_state.update_one({"_id": STATE_ID},
+            {"$set": {"running": True, "heartbeat_at": now_iso()}}, upsert=True)
+
+    async def _heartbeat():
+        while True:
+            await asyncio.sleep(30)
+            try:
+                await db.sync_state.update_one({"_id": STATE_ID}, {"$set": {"heartbeat_at": now_iso()}})
+            except Exception:
+                pass
 
     async def _guarded():
+        hb = asyncio.create_task(_heartbeat())
         async with _orch_lock:
             try:
                 await _run_all()
@@ -270,6 +291,8 @@ async def sync_all(user=Depends(get_current_user)):
                 logger.error("SYNC ALL crashed: %s", e)
                 await _set({"running": False, "finished": True, "status": "failed",
                             "summary": f"Sync failed: {e}", "finished_at": now_iso()})
+            finally:
+                hb.cancel()
 
     asyncio.create_task(_guarded())
     return {"started": True}

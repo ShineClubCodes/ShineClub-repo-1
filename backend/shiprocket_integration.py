@@ -655,15 +655,23 @@ async def _run_sync(incremental: bool):
         # ---- [4/5] RTO + tracking enrichment (statuses, dates, events) ----
         await _set_progress(phase="rto", message="[4/5] RTO & tracking — updating shipment statuses…")
         enriched = track_fail = 0
-        for ext, shipment_id, channel_id in all_ids:
-            try:
-                await _enrich_tracking(cfg, ext, shipment_id, channel_id)
-            except Exception as e:
-                track_fail += 1
-                errors.append(f"track {ext}: {e}")
-            enriched += 1
-            if enriched % 10 == 0:
-                await _set_progress(message=f"[4/5] RTO & tracking — {enriched}/{len(all_ids)}…")
+        sem = asyncio.Semaphore(5)
+
+        async def _trk(ext, shipment_id, channel_id):
+            nonlocal track_fail, enriched
+            async with sem:
+                try:
+                    await _enrich_tracking(cfg, ext, shipment_id, channel_id)
+                except Exception as e:
+                    track_fail += 1
+                    errors.append(f"track {ext}: {e}")
+                enriched += 1
+                if enriched % 25 == 0:
+                    await _set_progress(message=f"[4/5] RTO & tracking — {enriched}/{len(all_ids)}…")
+
+        for i in range(0, len(all_ids), 25):
+            await asyncio.gather(*[_trk(*t) for t in all_ids[i:i + 25]])
+            await asyncio.sleep(0.1)
         # tracking is best-effort (statuses also come from the authoritative /shipments);
         # only flag it as a failed component if a large share of calls failed. Tracking NEVER
         # writes to the authoritative `shipments` collection, so a failure cannot corrupt the
