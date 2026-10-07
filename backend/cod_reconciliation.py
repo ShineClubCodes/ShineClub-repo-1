@@ -8,6 +8,7 @@
    only the wallet balance; /orders/processing/cod-remittance → 404; the only documented webhook is
    tracking). Without a report, the figure is DATA UNAVAILABLE — never inferred.
 """
+import asyncio
 import hashlib
 import json
 import logging
@@ -434,6 +435,107 @@ def _find_url(body):
                 if u:
                     return u
     return None
+
+
+# --------------------------------------------------------------------------- #
+# UPCOMING COD REMITTANCE — AWB-wise list of delivered COD awaiting remittance
+# --------------------------------------------------------------------------- #
+BUCKETS = (("0_7", "0–7 days", 0, 7), ("8_15", "8–15 days", 8, 15),
+           ("16_30", "16–30 days", 16, 30), ("31_plus", "31+ days", 31, None))
+
+
+def _due_date(s, report_row, plans):
+    """Expected remittance date: Shiprocket report eligible date first, else configured plan."""
+    if report_row and report_row.get("eligible_date"):
+        return report_row["eligible_date"]
+    p = plan_for(plans, s["lc_delivered_date"])
+    if p and p.get("cycle_days") is not None:
+        return date.fromordinal(date.fromisoformat(s["lc_delivered_date"]).toordinal() + int(p["cycle_days"])).isoformat()
+    return None
+
+
+def _bucket(days):
+    for key, label, lo, hi in BUCKETS:
+        if days >= lo and (hi is None or days <= hi):
+            return key
+    return "31_plus"
+
+
+async def upcoming_list() -> dict:
+    today = date.today().isoformat()
+    deliv, _ = await _cod_delivered()
+    plans = await _plans()
+    snap = await latest_snapshot()
+    rep_by_awb = {}
+    if snap:
+        for r in await db[ROWS].find({"snapshot_id": snap["_id"]}, {"awb": 1, "eligible_date": 1}).to_list(500000):
+            rep_by_awb.setdefault(r["awb"], r)
+    rows = []
+    for s in as_of_split(deliv, today)["pending"]:
+        v, src = collectible(s)
+        dd = s["lc_delivered_date"]
+        days = (date.fromisoformat(today) - date.fromisoformat(dd)).days
+        rep = rep_by_awb.get(str(s.get("awb_number") or "").upper())
+        key, basis = timing_class(s, rep, plans, today)
+        rows.append({"awb": s.get("awb_number"), "order": s.get("sr_channel_order_id") or s.get("external_id"),
+                     "sr_order_id": s.get("sr_order_id"), "courier": s.get("courier_name"),
+                     "delivered_date": dd, "days_since_delivery": days, "bucket": _bucket(days),
+                     "amount": _r(v), "amount_basis": "partial COD value" if src == "partial_cod_value" else "order total",
+                     "remittance_status": s.get("remittance_status"), "expected_remittance_date": _due_date(s, rep, plans),
+                     "timing": key, "timing_basis": basis,
+                     "checked_at": s.get("remittance_checked_at") or s.get("value_enriched_at")})
+    rows.sort(key=lambda x: -x["days_since_delivery"])
+    buckets = {}
+    for k, label, _, _ in BUCKETS:
+        rs = [r for r in rows if r["bucket"] == k]
+        buckets[k] = {"label": label, "orders": len(rs), "amount": _r(sum(r["amount"] for r in rs))}
+    overdue = [r for r in rows if r["expected_remittance_date"] and r["expected_remittance_date"] < today]
+    return {"as_of": today,
+            "total": {"orders": len(rows), "amount": _r(sum(r["amount"] for r in rows))},
+            "overdue": {"orders": len(overdue), "amount": _r(sum(r["amount"] for r in overdue)),
+                        "note": "Past the expected remittance date (Shiprocket report eligible date or your configured plan)."},
+            "buckets": buckets, "rows": rows,
+            "note": "Delivered COD orders whose Shiprocket remittance status is not 'Remittance success', listed by AWB. In-transit, RTO and cancelled orders are excluded — no cash is due on them.",
+            "source": "CALCULATED FROM SHIPROCKET ORDER DATA"}
+
+
+@cod_router.get("/upcoming")
+async def upcoming(user=Depends(get_current_user)):
+    return await upcoming_list()
+
+
+@cod_router.post("/recheck")
+async def recheck_pending(limit: int = 200, user=Depends(get_current_user)):
+    """Live re-check: fetch /orders/show per pending AWB and refresh remittance status/date/UTR."""
+    from shiprocket_integration import _get_config, _sr
+    cfg = await _get_config()
+    if not cfg:
+        raise HTTPException(400, "Shiprocket not connected")
+    deliv, _ = await _cod_delivered()
+    pend = [s for s in as_of_split(deliv, date.today().isoformat())["pending"] if s.get("sr_order_id")][:limit]
+    res = {"checked": 0, "now_remitted": 0, "still_pending": 0, "failed": 0}
+    sem = asyncio.Semaphore(5)
+
+    async def one(s):
+        async with sem:
+            try:
+                r = await _sr(cfg, "GET", f"/orders/show/{s['sr_order_id']}")
+                data = (r.json() if hasattr(r, "json") else r).get("data")
+                if not isinstance(data, dict) or not data:
+                    raise ValueError("no data")
+                upd = {"remittance_status": (str(data["remittance_status"]).strip() or None) if data.get("remittance_status") not in (None, "") else None,
+                       "remittance_date": (str(data["remittance_date"]).strip() or None) if data.get("remittance_date") not in (None, "") else None,
+                       "remittance_utr": (str(data["remittance_utr"]).strip() or None) if data.get("remittance_utr") not in (None, "") else None,
+                       "remittance_checked_at": now_iso()}
+                await db.shipments.update_one({"_id": s["_id"]}, {"$set": upd})
+                res["checked"] += 1
+                res["now_remitted" if "success" in str(upd["remittance_status"] or "").lower() else "still_pending"] += 1
+            except Exception:
+                res["failed"] += 1
+
+    await asyncio.gather(*[one(s) for s in pend])
+    await db.reconciliation_cache.delete_many({"_id": {"$regex": "^pop\\|"}})
+    return {**res, "pending_total": len(pend), "checked_at": now_iso()}
 
 
 @cod_router.post("/report-webhook/{token}")

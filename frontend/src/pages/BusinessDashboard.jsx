@@ -11,6 +11,7 @@ import { MoneyFlow } from "@/components/dashboard/MoneyFlow";
 import { OrderLifecycle } from "@/components/dashboard/OrderLifecycle";
 import { Receivables, MoneyLocation } from "@/components/dashboard/Receivables";
 import { CodReconciliation } from "@/components/dashboard/CodReconciliation";
+import { UpcomingCod } from "@/components/dashboard/UpcomingCod";
 import { ShippingBlock, AdsBlock, CancelBlock } from "@/components/dashboard/CostBlocks";
 import { LegacyBusinessDashboard } from "@/components/dashboard/LegacyBusinessDashboard";
 import { HealthBadge } from "@/components/profit/HealthBadge";
@@ -85,6 +86,7 @@ export default function BusinessDashboard() {
             </div>
             <Receivables ck={ck} />
             <CodReconciliation end={end} />
+            <UpcomingCod />
             <MoneyLocation ck={ck} />
             <OutcomeView start={start} end={end} label={label} compact />
             <AcceptancePanel start={start} end={end} path="/cockpit/acceptance" title="Is this dashboard trustworthy? (tests A–Y)" />
