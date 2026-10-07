@@ -29,6 +29,7 @@ const fmt = (amt, conf) => {
 const CONF = {
   CONFIRMED: { label: "Confirmed", c: "bg-emerald-500/15 text-emerald-700 border-emerald-500/30" },
   EXPECTED: { label: "Expected — not confirmed", c: "bg-amber-500/15 text-amber-700 border-amber-500/30" },
+  SETTLED: { label: "Razorpay settled — bank not confirmed", c: "bg-violet-500/15 text-violet-700 border-violet-500/30" },
   IN_TRANSIT: { label: "In transit — outcome unknown", c: "bg-sky-500/15 text-sky-700 border-sky-500/30" },
   PENDING: { label: "Pending", c: "bg-slate-500/15 text-slate-600 border-slate-500/30" },
   UNAVAILABLE: { label: "Data unavailable", c: "bg-zinc-400/10 text-zinc-500 border-zinc-400/30 border-dashed" },
@@ -299,7 +300,9 @@ export default function MoneyCash() {
         <h3 className="text-sm font-semibold text-slate-300 mb-1">Where is my money?</h3>
         <p className="text-[11px] text-slate-500 mb-3">Each figure shows its confidence. Unverified money is never shown as confirmed cash.</p>
         <LocationRow icon={Landmark} label="Bank / Confirmed Cash" item={w.bank_confirmed_cash} testid="loc-bank" />
-        <LocationRow icon={Banknote} label="Payment Gateway Settlement Pending" item={w.gateway_settlement_pending} testid="loc-gateway" />
+        <LocationRow icon={Banknote} label="Payment Gateway Settlement Pending (prepaid, no Razorpay match)" item={w.gateway_settlement_pending} testid="loc-gateway" />
+        <LocationRow icon={Landmark} label="Razorpay — Settlement Pending" item={w.razorpay_settlement_pending} testid="loc-rzp-pending" />
+        <LocationRow icon={Landmark} label="Razorpay — Settled (bank receipt not confirmed)" item={w.razorpay_settled} testid="loc-rzp-settled" />
         <LocationRow icon={Truck} label="COD Remittance Pending" item={w.cod_remittance_pending} testid="loc-cod" />
         <LocationRow icon={ArrowRightLeft} label="Remitted — Bank Receipt Pending" item={w.remitted_bank_receipt_pending} testid="loc-remitted" />
         <LocationRow icon={Truck} label="Money in Transit" item={w.money_in_transit} testid="loc-transit" />
@@ -330,6 +333,42 @@ export default function MoneyCash() {
           </div>
         </div>
       </Card>
+
+      {/* razorpay settlement reconciliation */}
+      {data?.razorpay?.connected && (
+        <Card className="p-6 bg-[#141821] border-white/5" data-testid="money-razorpay-card">
+          <h3 className="text-sm font-semibold text-slate-300 mb-1">Razorpay — Prepaid Payments & Settlement Reconciliation</h3>
+          <p className="text-[11px] text-slate-500 mb-3">Authoritative payment side for prepaid orders. Razorpay is not a revenue source and "Settled" is not a confirmed bank receipt. Linked at account level (Razorpay exposes a Shopify checkout token, not the order number).</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+            {[
+              ["Prepaid Captured", data.razorpay.captured_total, "EXPECTED"],
+              ["Settlement Pending", data.razorpay.settlement_pending_total, "EXPECTED"],
+              ["Razorpay Settled", data.razorpay.settled_total, "SETTLED"],
+              ["Net Settled (after fees)", data.razorpay.net_settled_total, "SETTLED"],
+            ].map(([l, v, c]) => (
+              <div key={l} className="rounded-xl border border-white/5 bg-white/5 p-4">
+                <p className="text-lg font-semibold tabular-nums">{fmt(v)}</p>
+                <p className="text-[11px] text-slate-500 mt-1">{l}</p>
+                <div className="mt-1.5"><ConfBadge conf={c} /></div>
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+            <div className="space-y-1.5 text-sm">
+              <div className="flex justify-between"><span className="text-slate-400">Razorpay fees</span><span className="tabular-nums">{inr(data.razorpay.razorpay_fees)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-400">GST on fees</span><span className="tabular-nums">{inr(data.razorpay.razorpay_fee_tax)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-400">Refunds</span><span className="tabular-nums">{inr(data.razorpay.refunds_total)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-400">Matched to Shopify / Unmatched</span><span className="tabular-nums">{data.razorpay.matched_payments} / {data.razorpay.unmatched_payments}</span></div>
+            </div>
+            <div className="rounded-xl border border-white/5 bg-white/5 p-4 text-sm">
+              <p className="text-[11px] text-slate-500 mb-2">Settlement reconciliation</p>
+              <div className="flex justify-between"><span className="text-slate-400">Expected (captured − refunds − fees − GST)</span><span className="tabular-nums">{inr(data.razorpay.reconciliation?.expected_settlement)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-400">Actual Razorpay net settled</span><span className="tabular-nums">{inr(data.razorpay.reconciliation?.actual_settled_net)}</span></div>
+              <p className="text-[11px] text-slate-500 mt-2 leading-snug">{data.razorpay.note}</p>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {/* profit -> cash bridge */}
       <Card className="p-6 bg-[#141821] border-white/5" data-testid="money-bridge-card">

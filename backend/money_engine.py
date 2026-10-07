@@ -32,6 +32,7 @@ SETTINGS_ID = "money_settings"
 # ---- money states (confidence is the ONLY source of truth about certainty) ----
 CONF_CONFIRMED = "CONFIRMED"      # verified from authoritative source / user bank confirmation
 CONF_EXPECTED = "EXPECTED"        # expected but not yet settled (receivable)
+CONF_SETTLED = "SETTLED"          # Razorpay settled toward bank — bank receipt NOT independently confirmed
 CONF_IN_TRANSIT = "IN_TRANSIT"    # shipment/outcome not yet confirmed
 CONF_PENDING = "PENDING"          # no confirmed payment yet
 CONF_UNAVAILABLE = "UNAVAILABLE"  # source does not provide the information
@@ -43,6 +44,8 @@ STATE_DEF = {
     "DELIVERED_REMIT_PEND": {"label": "Delivered — COD Remittance Pending", "confidence": CONF_EXPECTED},
     "REMITTED_BANK_PEND":   {"label": "Remitted — Bank Receipt Not Confirmed", "confidence": CONF_EXPECTED},
     "PREPAID_SETTLE_NA":    {"label": "Prepaid — Gateway Settlement Unavailable", "confidence": CONF_UNAVAILABLE},
+    "RAZORPAY_SETTLEMENT_PENDING": {"label": "Prepaid Captured — Razorpay Settlement Pending", "confidence": CONF_EXPECTED},
+    "RAZORPAY_SETTLED":     {"label": "Razorpay Settled — Bank Receipt Not Independently Confirmed", "confidence": CONF_SETTLED},
     "BANK_RECEIVED":        {"label": "Bank Received — Confirmed", "confidence": CONF_CONFIRMED},
     "RTO":                  {"label": "RTO — Not a Realized Sale", "confidence": CONF_LOST},
     "CANCELLED":            {"label": "Cancelled Before Dispatch", "confidence": CONF_LOST},
@@ -178,6 +181,9 @@ async def _order_states(start_iso: str, end_iso: str):
             if o["is_cod"]:
                 state = "REMITTED_BANK_PEND" if _is_remit_success(o["remittance_status"]) else "DELIVERED_REMIT_PEND"
             else:
+                # PREPAID: Razorpay settlement data is authoritative at ACCOUNT level (see the
+                # 'razorpay' section). Razorpay's order_receipt is a Shopify CHECKOUT TOKEN, not the
+                # order number, so a reliable per-order link is unavailable — never force a match.
                 state = "PREPAID_SETTLE_NA"
         o["state"] = state
         o["state_label"] = STATE_DEF[state]["label"]
@@ -284,6 +290,17 @@ async def build_summary(start_iso: str, end_iso: str):
     pending = _sum(states, lambda o: o["state"] == "ORDER_PENDING")
     bank_received = _sum(states, lambda o: o["state"] == "BANK_RECEIVED")
 
+    # Razorpay prepaid payment/settlement aggregates (AUTHORITATIVE account-level payment side)
+    try:
+        from razorpay_integration import get_prepaid_summary
+        rzp = await get_prepaid_summary(start_iso, end_iso)
+    except Exception:
+        rzp = {"connected": False}
+    rzp_connected = bool(rzp.get("connected"))
+    rzp_captured = rzp.get("captured_total") or 0.0
+    rzp_settled_amt = rzp.get("settled_total") or 0.0
+    rzp_pending_amt = rzp.get("settlement_pending_total") or 0.0
+
     wallet = await _wallet_balance()
     settings = await _settings()
     opening = settings.get("opening_bank_cash")
@@ -294,7 +311,10 @@ async def build_summary(start_iso: str, end_iso: str):
     has_bank = opening is not None or confirmed_receipts_total > 0
     bank_confirmed_amount = round((opening or 0) + confirmed_receipts_total, 2) if has_bank else None
 
-    receivable_total = round(cod_remit_pending[0] + remitted_bank_pending[0] + prepaid_settle[0], 2)
+    # Prepaid receivable: when Razorpay connected use its AUTHORITATIVE captured-not-bank-confirmed
+    # total; else fall back to the shipment prepaid-delivered proxy.
+    prepaid_receivable = rzp_captured if rzp_connected else prepaid_settle[0]
+    receivable_total = round(cod_remit_pending[0] + remitted_bank_pending[0] + prepaid_receivable, 2)
 
     # Net Profit from the EXISTING profit engine (unchanged)
     net_profit = None
@@ -373,7 +393,15 @@ async def build_summary(start_iso: str, end_iso: str):
                                     "opening_balance": opening, "confirmed_receipts": confirmed_receipts_total,
                                     "note": None if has_bank else "DATA UNAVAILABLE — no bank API. Enter opening balance / confirm receipts."},
             "gateway_settlement_pending": {**pack(prepaid_settle, "prepaid"), "confidence": CONF_UNAVAILABLE,
-                                           "note": "Prepaid orders delivered — gateway/bank settlement data UNAVAILABLE (no gateway connected)."},
+                                           "note": "Prepaid orders with NO matched Razorpay payment — settlement data unavailable."},
+            "razorpay_settlement_pending": {"amount": (rzp_pending_amt if rzp_connected else None),
+                                            "orders": rzp.get("payments_count") if rzp_connected else None,
+                                            "confidence": CONF_EXPECTED if rzp_connected else CONF_UNAVAILABLE,
+                                            "note": "Prepaid payments CAPTURED by Razorpay — settlement to merchant pending (account-level)."},
+            "razorpay_settled": {"amount": (rzp_settled_amt if rzp_connected else None),
+                                 "net_credit": rzp.get("net_settled_total"),
+                                 "confidence": CONF_SETTLED if rzp_connected else CONF_UNAVAILABLE,
+                                 "note": "Razorpay SETTLED toward your bank — bank receipt NOT independently confirmed."},
             "cod_remittance_pending": {**pack(cod_remit_pending, "cod"), "confidence": CONF_EXPECTED,
                                        "note": "COD delivered — remittance not yet confirmed by Shiprocket."},
             "remitted_bank_receipt_pending": {**pack(remitted_bank_pending, "remitted"), "confidence": CONF_EXPECTED,
@@ -397,9 +425,26 @@ async def build_summary(start_iso: str, end_iso: str):
             {"stage": "RTO — Not a Sale", "state": "RTO", **pack(rto, "rto"), "confidence": CONF_LOST},
             {"stage": "Cancelled Before Dispatch", "state": "CANCELLED", **pack(cancelled, "c"), "confidence": CONF_LOST},
         ],
+        "razorpay": {
+            "connected": rzp.get("connected", False),
+            "captured_total": rzp.get("captured_total"),
+            "settlement_pending_total": rzp.get("settlement_pending_total"),
+            "settled_total": rzp.get("settled_total"),
+            "net_settled_total": rzp.get("net_settled_total"),
+            "razorpay_fees": rzp.get("razorpay_fees"),
+            "razorpay_fee_tax": rzp.get("razorpay_fee_tax"),
+            "refunds_total": rzp.get("refunds_total"),
+            "settlements_amount": rzp.get("settlements_amount"),
+            "matched_payments": rzp.get("matched_payments"),
+            "unmatched_payments": rzp.get("unmatched_payments"),
+            "reconciliation": rzp.get("reconciliation"),
+            "note": "Razorpay verifies the PREPAID payment side + settlement timing. It is NOT a revenue source "
+                    "(Shopify remains revenue) and 'Settled' is never treated as confirmed bank receipt.",
+        },
         "data_completeness": {
             "bank_cash": "UNAVAILABLE — no bank API connected (manual entry only)",
-            "payment_gateway": "UNAVAILABLE — no payment gateway connected",
+            "payment_gateway": ("CONNECTED — Razorpay (prepaid payments + settlements + fees/GST)"
+                                if rzp.get("connected") else "UNAVAILABLE — Razorpay not connected"),
             "cod_remittance": "PARTIAL — per-order remittance_status/date/UTR from Shiprocket /orders/show (bank receipt NOT proven)",
             "shiprocket_passbook": "INCOMPLETE — account-level billing ledger not exposed by the Shiprocket API (upload exports to complete)",
             "inventory": "OUT OF SCOPE — not tracked by design",
@@ -485,6 +530,29 @@ async def rebuild_events(start_iso: str = "2015-01-01", end_iso: str = None):
     for r in await db.bank_receipts.find({}).to_list(5000):
         cash("in", (r.get("date") or "")[:10], _f(r.get("amount")), "manual_bank_receipt", str(r["_id"]),
              order_id=r.get("order_key"), status="bank_received", confirmed=True, confidence=CONF_CONFIRMED)
+
+    # Razorpay events: captured payments, fees, GST, settlements (cash toward bank), refunds
+    rz_pays = await db.razorpay_payments.find(
+        {"status": "captured", "created_date": {"$gte": start_iso[:10], "$lte": end_iso}},
+        {"_id": 0}).to_list(200000)
+    for p in rz_pays:
+        pid = p.get("razorpay_payment_id")
+        pd = p.get("created_date")
+        on = p.get("shopify_order_number")
+        fin("customer_payment_captured", pd, pd, _f(p.get("amount")), "razorpay", pid, order_id=on,
+            status="captured", confirmed=True, note="Prepaid payment captured (not bank receipt).")
+        if p.get("fee"):
+            fin("razorpay_fee", pd, pd, _f(p.get("fee")), "razorpay", f"{pid}:fee", order_id=on)
+        if p.get("tax"):
+            fin("razorpay_fee_tax", pd, pd, _f(p.get("tax")), "razorpay", f"{pid}:tax", order_id=on)
+        if p.get("settled") and p.get("net_credit"):
+            cash("in", p.get("settled_date") or pd, _f(p.get("net_credit")), "razorpay_settlement",
+                 f"{pid}:settle", order_id=on, status="razorpay_settled", confirmed=False, confidence=CONF_SETTLED)
+    for r in await db.razorpay_refunds.find(
+            {"created_date": {"$gte": start_iso[:10], "$lte": end_iso}}, {"_id": 0}).to_list(200000):
+        fin("refund", r.get("created_date"), r.get("created_date"), _f(r.get("amount")), "razorpay",
+            r.get("razorpay_refund_id"), status=r.get("status"),
+            note="Refund — adjusts customer payment/revenue, not a new expense.")
 
     # bulk idempotent upserts
     from pymongo import UpdateOne

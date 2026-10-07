@@ -21,6 +21,7 @@ Pipeline:
 """
 import asyncio
 import logging
+import os
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -40,6 +41,7 @@ STEPS = [
     ("billing", "Billing / Freight"),
     ("enrichment", "Financial-Value Enrichment"),
     ("reconciliation", "Shopify ↔ Shiprocket Reconciliation"),
+    ("razorpay", "Razorpay Payments & Settlements"),
     ("meta", "Meta Ads"),
     ("expenses", "Expenses"),
     ("products", "Product Discovery & COGS"),
@@ -123,6 +125,26 @@ async def _run_all():
             await _step(k, "failed", str(e)[:200])
         failed.append("shiprocket")
         logger.error("orchestrator shiprocket step failed: %s", e)
+
+    # ---- 8b. Razorpay (prepaid payments + settlements) — read-only, idempotent ----
+    try:
+        kid = os.environ.get("RAZORPAY_KEY_ID")
+        if not kid:
+            await _step("razorpay", "skipped", "Razorpay keys not configured.")
+        else:
+            await _set({"components.razorpay": {"status": "running", "message": "Syncing Razorpay payments & settlements…", "at": now_iso()}})
+            import razorpay_integration as rzp
+            res = await rzp.run_sync(incremental=True)
+            s = res.get("stats") or {}
+            if res.get("status") == "failed":
+                await _step("razorpay", "failed", (res.get("errors") or ["sync failed"])[0]); failed.append("razorpay")
+            else:
+                await _step("razorpay", "success",
+                            f"{s.get('payments',0)} payments, {s.get('settlements',0)} settlements, "
+                            f"{s.get('refunds',0)} refunds, {s.get('recon',0)} recon rows.")
+    except Exception as e:
+        await _step("razorpay", "failed", str(e)[:200]); failed.append("razorpay")
+        logger.warning("orchestrator razorpay step failed: %s", e)
 
     # ---- 9. Meta Ads (skip if not connected / reauth required) ----
     try:
