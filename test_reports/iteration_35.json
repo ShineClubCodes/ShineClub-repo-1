@@ -1,0 +1,34 @@
+{
+  "summary": "Tested new 'Upcoming COD remittance — AWB wise' feature end-to-end. Backend endpoints GET /api/cod/upcoming and POST /api/cod/recheck work correctly. Frontend UpcomingCod section renders in BusinessDashboard with all data-testids present. Search, bucket filter, CSV export, and live Re-check (toast + Shiprocket round-trip) all function. Backend recheck remitted 1 order on first run (98 -> 97 pending) and 0 on second (expected per request note).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/cod/recheck", "issue": "First invocation via pytest returned Cloudflare 502 (edge timeout). Direct curl + subsequent UI call succeeded in ~15s. Likely transient CF edge issue; backend request completed fine (verified via logs showing 'POST /api/cod/recheck HTTP/1.1 200 OK'). No code change required, but if latency grows (>~90s) Cloudflare 524 may surface — consider making it background/polled."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_upcoming_cod_iter35.py",
+    "/app/test_reports/pytest/upcoming_cod_iter35.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "cod_reconciliation.py line 487 sorts rows by -days_since_delivery; good for ageing but means CSV rows order mirrors UI table — OK.",
+    "UpcomingCod.jsx recheck mutation calls qc.invalidateQueries() with no key -> invalidates ALL react-query queries. Fine for correctness, but refetches entire dashboard. Prefer invalidating specific keys (cod-upcoming, cod-reconciliation) for perf.",
+    "The /cod/recheck endpoint runs synchronously inside the HTTP request. For 200+ AWBs this will exceed Cloudflare edge timeouts. Current ~15-20s for 94 AWBs is safe; add fire-and-forget + status polling if list grows."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_upcoming_cod_iter35.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (cookie-based login via POST /api/auth/login)",
+  "seed_data_creation": "None — used existing production shipment data.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend verified: /api/cod/upcoming returned 93 orders / ₹97,585 after one live recheck (down from 98/₹101,830 — one order flipped to remitted during first recheck). All rows currently fall in the 0_7 bucket (expected per request). Frontend verified at REACT_APP_BACKEND_URL/business (BusinessDashboard is the index route '/'); all data-testids match spec: upcoming-cod, upcoming-cod-total/overdue, upcoming-cod-bucket-{0_7,8_15,16_30,31_plus}, upcoming-cod-search, upcoming-cod-export, upcoming-cod-recheck, upcoming-cod-row-<AWB>, upcoming-cod-clear-filter, upcoming-cod-table, upcoming-cod-empty. Search 'JH04' filtered 93 -> 66 rows. CSV downloaded as 'upcoming-cod-remittance-2026-10-07.csv'. Re-check completed in ~15s with sonner toast 'Live re-check done: 93 AWBs checked · 0 now remitted · 93 still pending'.",
+  "rca of the issue": "N/A — no bugs found."
+}

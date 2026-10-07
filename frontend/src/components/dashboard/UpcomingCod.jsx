@@ -18,7 +18,9 @@ export function UpcomingCod() {
     mutationFn: async () => (await api.post("/cod/recheck")).data,
     onSuccess: (d) => {
       toast.success(`Live re-check done: ${d.checked} AWBs checked · ${d.now_remitted} now remitted · ${d.still_pending} still pending${d.failed ? ` · ${d.failed} failed` : ""}`);
-      qc.invalidateQueries();
+      qc.invalidateQueries({ queryKey: ["cod-upcoming"] });
+      qc.invalidateQueries({ queryKey: ["cod-recon"] });
+      qc.invalidateQueries({ queryKey: ["cockpit"] });
     },
     onError: (e) => toast.error(e?.response?.data?.detail || "Live re-check failed"),
   });
