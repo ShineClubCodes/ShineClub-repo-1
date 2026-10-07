@@ -30,8 +30,6 @@ CACHE_TTL = 900
 _lc_lock = asyncio.Lock()
 _lc_progress = {"running": False}
 RECHARGE_WORDS = ("recharge", "top up", "topup", "wallet", "add funds", "ad account fund")
-COMPONENTS = ("realized_net_sales", "cogs", "forward_shipping", "rto_shipping", "cod_handling",
-              "other_shiprocket_charges", "razorpay_fees", "meta_ads", "other_operating_expenses")
 
 
 def _d(v):
