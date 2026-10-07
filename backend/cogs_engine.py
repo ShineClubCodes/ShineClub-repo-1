@@ -418,6 +418,7 @@ async def cogs_for_shipments(relevant: dict):
     missing_skus, missing_units = {}, 0
     missing_orders = 0
     missing_revenue = 0.0
+    missing_detail = {}
     lines_with = lines_missing = 0
 
     for sid, row in relevant.items():
@@ -432,6 +433,7 @@ async def cogs_for_shipments(relevant: dict):
         # missing lines = shipment lines with no snapshot
         sh = src.get(sid) or {"lines": []}
         order_had_missing = False
+        m_lines = []
         for idx, ln in enumerate(sh["lines"]):
             if idx in costed_idx:
                 continue
@@ -444,9 +446,11 @@ async def cogs_for_shipments(relevant: dict):
             mk = ln["sku"] or ln["name"] or "?"
             missing_skus[mk] = missing_skus.get(mk, 0) + (ln["qty"] or 0)
             missing_units += (ln["qty"] or 0)
+            m_lines.append({"sku": ln["sku"] or ln["product_id"], "name": ln["name"], "units": ln["qty"] or 0})
         if order_had_missing:
             missing_orders += 1
             missing_revenue += (row.get("sales_value") or 0)
+            missing_detail[sid] = m_lines
 
     bl = sorted(breakdown.values(), key=lambda x: -x["total_cogs"])
     for b in bl:
@@ -459,6 +463,7 @@ async def cogs_for_shipments(relevant: dict):
         "lines_missing_cogs": lines_missing,
         "complete": lines_missing == 0,
         "missing": {
+            "by_shipment": missing_detail,
             "orders": missing_orders,
             "units": missing_units,
             "revenue": round(missing_revenue, 2),

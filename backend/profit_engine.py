@@ -348,6 +348,24 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
     cogs_total = _r(sum(x["applied_cogs"] for x in costed))
     cogs_missing_orders = cg["missing"]["orders"] + len(no_lines)
     cogs_missing_rev = _r(cg["missing"]["revenue"] + no_lines_rev)
+    # per-order detail for the Missing COGS fixer (order ↔ delivered shipment ↔ missing items)
+    order_by_ship = {}
+    for o in rv["realized"]:
+        for i, sid in enumerate(o["delivered_shipment_ids"]):
+            order_by_ship[str(sid)] = (o, (o["realized_value"] or 0) if i == 0 else 0)
+    cogs_missing_list = []
+    for sid, items in (cg["missing"].get("by_shipment") or {}).items():
+        o, val = order_by_ship.get(str(sid), (None, 0))
+        cogs_missing_list.append({"order_key": o["order_key"] if o else f"shipment:{sid}", "shipment_id": sid,
+                                  "delivery_date": o["outcome_date"] if o else None, "realized_value": _r(val),
+                                  "order_value_source": o["value_source"] if o else None, "items": items})
+    for sid in no_lines:
+        o, val = order_by_ship.get(str(sid), (None, 0))
+        cogs_missing_list.append({"order_key": o["order_key"] if o else f"shipment:{sid}", "shipment_id": sid,
+                                  "delivery_date": o["outcome_date"] if o else None, "realized_value": _r(val),
+                                  "order_value_source": o["value_source"] if o else None, "items": [],
+                                  "note": "Shipment has no product lines in Shiprocket data"})
+    cogs_missing_list.sort(key=lambda x: -(x["realized_value"] or 0))
 
     # Shipping / COD — actual Shiprocket charges, incurrence (shipment) date
     sp = await compute_shipping(st, e)
@@ -618,7 +636,7 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             "cogs": {"amount": cogs_total, "complete": cogs_missing_orders == 0, "missing_orders": cogs_missing_orders,
                      "missing_revenue": cogs_missing_rev, "missing_skus": cg["missing"]["skus"][:30],
                      "delivered_shipments": len(relevant), "lines_costed": len(costed),
-                     "shipments_without_product_lines": len(no_lines)},
+                     "shipments_without_product_lines": len(no_lines), "missing_list": cogs_missing_list[:200]},
             "forward_shipping": fwd, "rto_shipping": rto_s, "cod_handling": cod,
             "excess_weight_in_forward": weight_diff,
             "other_shiprocket": {"amount": other_sr, "available": other_avail,

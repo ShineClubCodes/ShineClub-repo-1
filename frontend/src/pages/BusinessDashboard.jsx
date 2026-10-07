@@ -13,6 +13,7 @@ import { Receivables, MoneyLocation } from "@/components/dashboard/Receivables";
 import { ShippingBlock, AdsBlock, CancelBlock } from "@/components/dashboard/CostBlocks";
 import { LegacyBusinessDashboard } from "@/components/dashboard/LegacyBusinessDashboard";
 import { HealthBadge } from "@/components/profit/HealthBadge";
+import { CogsMissing } from "@/components/profit/CogsMissing";
 import { ProfitWaterfall } from "@/components/profit/ProfitWaterfall";
 import { MoneyWent, WhyText } from "@/components/profit/MoneyWent";
 import { RtoPanel } from "@/components/profit/RtoPanel";
@@ -66,6 +67,7 @@ export default function BusinessDashboard() {
         : isError || !ck ? <p className="text-sm text-red-300" data-testid="cockpit-error">Could not load the dashboard.</p> : (
           <>
             <HealthBadge health={ck.health} unavailable={ck.unavailable_components} />
+            <CogsMissing cogs={ck.costs.cogs} start={start} end={end} />
             <CockpitCards ck={ck} />
             <MoneyFlow ck={ck} />
             <OrderLifecycle ck={ck} />

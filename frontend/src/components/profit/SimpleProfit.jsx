@@ -4,6 +4,7 @@ import { Loader2 } from "lucide-react";
 import api from "@/lib/api";
 import { TraceDialog } from "@/components/ProfitEngine";
 import { HealthBadge } from "./HealthBadge";
+import { CogsMissing } from "./CogsMissing";
 import { TopCards } from "./TopCards";
 import { ProfitWaterfall } from "./ProfitWaterfall";
 import { MoneyWent, WhyText } from "./MoneyWent";
@@ -56,6 +57,7 @@ export const SimpleProfit = ({ start, end, label }) => {
     <div className="space-y-4" data-testid="simple-profit">
       <p className="text-xs text-slate-500" data-testid="profit-period-label">Profit Period · <span className="text-slate-200">{label}</span> · revenue on delivery date, costs on the date they were incurred</p>
       <HealthBadge health={r.health} unavailable={r.unavailable_components} />
+      <CogsMissing cogs={r.costs.cogs} start={start} end={end} />
       <TopCards r={r} cash={money?.where_is_my_money} onTrace={setTrace} />
       <WhyText r={r} />
       <div className="grid xl:grid-cols-2 gap-4">

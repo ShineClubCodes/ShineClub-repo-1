@@ -116,10 +116,12 @@ async def upsert_cogs(payload: dict = Body(...), user=Depends(get_current_user))
     sku = str(payload.get("sku") or "").strip()
     if not sku:
         raise HTTPException(status_code=400, detail="sku is required")
-    return await cogs_engine.set_cogs(
+    res = await cogs_engine.set_cogs(
         sku, payload.get("unit_cogs"),
         product_name=payload.get("product_name"),
         effective_date=payload.get("effective_date"))
+    await db.reconciliation_cache.delete_many({})  # profit/cockpit results change with COGS
+    return res
 
 
 @finance_router.post("/cogs/recalculate")
