@@ -3,12 +3,13 @@ import { inr, Money, Tip } from "./ui";
 function Card({ title, value, sub, tone = "default", onClick, testid, tip }) {
   const toneCls = { profit: "text-emerald-300", loss: "text-red-300", warn: "text-amber-300", default: "text-slate-100" }[tone];
   return (
-    <button type="button" onClick={onClick} disabled={!onClick} data-testid={testid}
-      className="text-left rounded-xl border border-white/5 bg-[#141821] p-4 transition-[transform,border-color] duration-200 enabled:hover:-translate-y-0.5 enabled:hover:border-white/15">
+    <div role={onClick ? "button" : undefined} tabIndex={onClick ? 0 : undefined} onClick={onClick} data-testid={testid}
+      onKeyDown={(e) => onClick && (e.key === "Enter" || e.key === " ") && onClick()}
+      className={`text-left rounded-xl border border-white/5 bg-[#141821] p-4 transition-[transform,border-color] duration-200 ${onClick ? "cursor-pointer hover:-translate-y-0.5 hover:border-white/15" : ""}`}>
       <div className="flex items-center gap-1.5"><p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">{title}</p>{tip && <Tip text={tip} />}</div>
       <p className={`mt-2 text-2xl font-semibold tabular-nums ${toneCls}`}>{value}</p>
       <p className="text-xs text-slate-500 mt-1 leading-snug">{sub}</p>
-    </button>
+    </div>
   );
 }
 

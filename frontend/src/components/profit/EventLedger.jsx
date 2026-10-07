@@ -12,7 +12,7 @@ export function EventLedger({ start, end }) {
   return (
     <Section title="Financial Event Ledger" sub="Every event with source, record ID, date, amount, recognition category and reconciliation status" testid="event-ledger"
       right={<select value={type} onChange={(e) => setType(e.target.value)} className="h-8 rounded-md bg-[#0f1219] border border-white/10 text-slate-300 text-xs px-2" data-testid="event-type-filter">
-        <option value="">All event types</option>{(data?.types || []).map((t) => <option key={t.type} value={t.type}>{t.type} ({t.count})</option>)}</select>}>
+        <option value="">All event types</option>{(data?.types || []).map((t) => <option key={t.type} value={t.type}>{`${t.type} (${t.count})`}</option>)}</select>}>
       {isLoading ? <Loader2 className="h-5 w-5 animate-spin mx-auto text-slate-400" /> : (
         <>
           <div className="flex flex-wrap gap-1.5 mb-3">{(data?.types || []).map((t) => <span key={t.type} className="text-[10px] px-2 py-0.5 rounded bg-white/5 text-slate-300">{t.type}: {t.count} · {inr(t.amount)}</span>)}</div>
