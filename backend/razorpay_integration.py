@@ -259,8 +259,12 @@ async def get_prepaid_map():
         {"_id": 0}).to_list(200000)
     for p in rows:
         key = p.get("shopify_order_number")
-        state = "RAZORPAY_SETTLED" if p.get("settled") else (
-            "RAZORPAY_SETTLEMENT_PENDING" if p.get("settlement_id") is None else "RAZORPAY_SETTLEMENT_PENDING")
+        if p.get("settled"):
+            state = "RAZORPAY_SETTLED"
+        elif p.get("settlement_id"):
+            state = "RAZORPAY_SETTLEMENT_PENDING"
+        else:
+            state = "RAZORPAY_CAPTURED"
         out[key] = {"state": state, "amount": p.get("amount"), "net_credit": p.get("net_credit"),
                     "fee": p.get("fee"), "tax": p.get("tax"), "settled": bool(p.get("settled")),
                     "settlement_utr": p.get("settlement_utr"), "payment_id": p.get("razorpay_payment_id")}

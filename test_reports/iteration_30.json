@@ -1,0 +1,28 @@
+{
+  "summary": "Iteration 30 — Razorpay integration (read-only) + Money & Cash wiring. Wrote /app/backend/tests/test_razorpay_iter30.py: 14/14 pytest cases PASS covering Razorpay /connect (live), /status (keys_present=true, webhook_secret_set=false, counts 349/84/0/289), /summary structure (captured≈₹2,99,393, settled≈₹2,94,150, pending≈₹5,243, fees≈₹6,424, GST≈₹905, matched=289 unmatched=6, settled+pending==captured, matched+unmatched==payments_count), /payments list has amount in rupees + method + status + created_date and NO PII (no email/contact), /sync incremental idempotency (counts unchanged after re-sync), /webhook returns 503 when RAZORPAY_WEBHOOK_SECRET not set (does not process events), money/summary data.razorpay.connected=true, where_is_my_money.razorpay_settled.amount≈₹2,94,150 (SETTLED) + razorpay_settlement_pending (EXPECTED), data_completeness.payment_gateway starts with 'CONNECTED', headline.receivable_remittance_pending>0, 8-stage order_pipeline sum==totals.orders_classified with NO 'RAZORPAY_*' states leaking into pipeline, net_profit parity between /money/summary headline (₹1,53,884.45) and /finance/report profitability.net_profit (₹1,53,884.45) — no double count, /money/rebuild idempotent on 2nd run (same financial_events_total and cash_events_total), /money/events?kind=financial includes customer_payment_captured + razorpay_fee + razorpay_fee_tax, /money/events?kind=cash includes a cash_in with razorpay_settlement source, and regression /api/dashboard, /api/recon/population/summary, /api/meta/dashboard, /api/shiprocket/status all 200. Playwright frontend: logged in, opened Money & Cash via nav-money, verified money-razorpay-card renders Prepaid Captured / Settlement Pending / Razorpay Settled / Net Settled with fees/GST/Refunds/Matched 289/6 and Expected ₹2,92,064 vs Actual ₹2,87,850 reconciliation lines; loc-rzp-settled shows SETTLED-style badge ('Razorpay settled — bank not confirmed'), loc-rzp-pending shows Expected confidence; existing sections (Cash Flow, Where did the profit go, pipeline tiles) still render.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_razorpay_iter30.py",
+    "/app/test_reports/pytest/iter30_razorpay.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "razorpay_integration.py get_prepaid_map(): state branch 'RAZORPAY_SETTLEMENT_PENDING if settlement_id is None else RAZORPAY_SETTLEMENT_PENDING' is a dead ternary — both branches return the same literal. The RAZORPAY_CAPTURED state in the docstring is unreachable. Low impact (per-order map intentionally unused in pipeline) but should be cleaned up or implemented as documented.",
+    "razorpay_integration.py run_sync(): recon enrichment loops over every recon row and does a per-doc update_one against razorpay_payments — fine at 289 rows, but will scale poorly; prefer bulk_write(UpdateOne, ordered=False).",
+    "razorpay_integration.py /payments endpoint uses user-supplied `status` and `settled` strings directly in the Mongo query — safe here (strings compared to indexed scalar fields) but there is no allowlist; a small whitelist (['captured','authorized','failed','refunded']) would be more defensive.",
+    "Backend .env has RAZORPAY_WEBHOOK_SECRET empty; the 503 path is correct and tested. Make sure production deploy sets this before enabling the webhook in the Razorpay dashboard, otherwise events will be silently rejected.",
+    "razorpay_integration.py BASE constant is hardcoded ('https://api.razorpay.com/v1') — acceptable (single provider), but matches the pattern of other integrations which read endpoints from env; low priority."
+  ],
+  "updated_files": ["/app/backend/tests/test_razorpay_iter30.py"],
+  "success_rate": {"backend": "100% (14/14)", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "None persisted. Razorpay left connected and synced as instructed (349 payments / 84 settlements / 289 recon unchanged after idempotency check). /money/rebuild ran twice but is idempotent.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Razorpay read-only integration is green end-to-end. Run with: python -m pytest backend/tests/test_razorpay_iter30.py -v -o addopts=''. Observed live values (will drift): captured ₹2,99,393 / settled ₹2,94,150 / pending ₹5,243 / fees ₹6,424 / GST ₹905 / matched 289 / unmatched 6; net_profit parity 1,53,884.45. Pipeline still 8 stages summing to totals.orders_classified; Razorpay states intentionally stay OUT of the shipment pipeline (per-order link not possible — order_receipt is a Shopify checkout token, not the order number). Webhook secret still empty → /razorpay/webhook returns 503; the signature-401 path can be tested once a secret is configured. money-headline/pipeline/cashflow/bridge data-testids were not located by those exact names in the current MoneyCash.jsx (sections do render); if a future test needs them, inspect the DOM for the actual testids before asserting."
+}
