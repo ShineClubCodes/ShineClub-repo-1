@@ -10,7 +10,7 @@ import logging
 from fastapi import FastAPI, APIRouter, Depends
 from starlette.middleware.cors import CORSMiddleware
 
-from database import db
+from database import db, now_iso
 from auth import auth_router, get_current_user, seed_admin
 from crud import all_crud_routers, ENTITIES
 from expenses import (
@@ -119,6 +119,11 @@ async def startup():
     await db.daily_summaries.create_index("date", unique=True)
     await ensure_expense_indexes()
     await ensure_external_indexes()
+    r = await db.sync_state.update_many({"running": True},
+        {"$set": {"running": False, "finished": True, "status": "failed",
+                  "summary": "Sync interrupted by a server restart — run Sync All again.", "finished_at": now_iso()}})
+    if r.modified_count:
+        logger.warning("Reset %s stale running sync state(s) from before restart", r.modified_count)
     await seed_admin()
     await seed_expenses_data()
     logger.info("Startup complete: indexes, admin and sample data ready.")

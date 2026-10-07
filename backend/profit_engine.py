@@ -102,7 +102,8 @@ async def enrich_lifecycle(only_missing: bool = True):
     _lc_progress.clear()
     _lc_progress.update(running=True, total=len(todo), done=0, from_api=0, from_events=0, unavailable=0,
                         started_at=now_iso())
-    for s in todo:
+
+    async def one(s):
         upd, src = {}, None
         if cfg and s.get("shipment_id"):
             try:
@@ -111,7 +112,6 @@ async def enrich_lifecycle(only_missing: bool = True):
                 src = "shiprocket_tracking_api"
             except Exception as e:
                 logger.info("lifecycle track failed %s: %s", s.get("shipment_id"), e)
-            await asyncio.sleep(0.2)
         fb = _dates_from_events(ev_by.get(str(s.get("sr_order_id"))) or [])
         for k, v in fb.items():
             if v and not upd.get(k):
@@ -125,6 +125,10 @@ async def enrich_lifecycle(only_missing: bool = True):
         upd.update(lc_source=src, lc_checked_at=now_iso())
         await db.shipments.update_one({"_id": s["_id"]}, {"$set": upd})
         _lc_progress["done"] += 1
+
+    for i in range(0, len(todo), 5):
+        await asyncio.gather(*[one(s) for s in todo[i:i + 5]])
+        await asyncio.sleep(0.2)
     await db.reconciliation_cache.delete_many({"_id": {"$regex": "^pe\\|"}})
     _lc_progress.update(running=False, finished_at=now_iso())
     return dict(_lc_progress)

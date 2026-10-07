@@ -257,6 +257,15 @@ async def sync_all(user=Depends(get_current_user)):
         async with _orch_lock:
             try:
                 await _run_all()
+            except asyncio.CancelledError:
+                logger.error("SYNC ALL task cancelled (server restart/deploy?)")
+                try:
+                    await _set({"running": False, "finished": True, "status": "failed",
+                                "summary": "Sync interrupted by a server restart — run Sync All again.",
+                                "finished_at": now_iso()})
+                except Exception:
+                    pass
+                raise
             except Exception as e:
                 logger.error("SYNC ALL crashed: %s", e)
                 await _set({"running": False, "finished": True, "status": "failed",
