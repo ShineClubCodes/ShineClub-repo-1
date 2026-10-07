@@ -22,7 +22,7 @@ SOURCES = {
     "total_order_value": "Shopify (+ Shiprocket for orders without a Shopify record)",
     "realized_revenue": "Shopify + Shiprocket (delivered, actual delivery date)",
     "revenue_in_transit": "Shiprocket (current shipment status)",
-    "to_be_received": "Shiprocket COD remittance + Razorpay settlements",
+    "to_be_received": "Calculated from Shiprocket order data (remittance status) + Razorpay — not the Shiprocket panel figure",
     "money_received": "Shiprocket remittances + Razorpay settlements",
     "net_profit": "Financial Engine",
     "shipping": "Shiprocket", "advertising": "Meta", "cogs": "Product COGS snapshots",
@@ -89,7 +89,7 @@ async def build_cockpit(st: str, e: str) -> dict:
             "revenue_in_transit": {"amount": _r(sum(o["full_value"] or 0 for o in transit)), "orders": len(transit),
                                    "all_open_amount": _r(sum(o["full_value"] or 0 for o in transit_now)), "all_open_orders": len(transit_now),
                                    "date_basis": "Shipment date · current status"},
-            "to_be_received": {**rv["to_be_received"], "date_basis": "Delivery date (COD) · capture date (prepaid)"},
+            "to_be_received": {**rv["to_be_received"], "date_basis": "Balance as of period end (delivery/capture ≤ end, not remitted/settled by end)"},
             "money_received": {"amount": received, **mr, "prepaid_captured": rv["razorpay"]["captured"],
                                "bank_confirmed": wim["bank_confirmed_cash"], "date_basis": "Remittance / settlement date"},
             "net_profit": {"amount": prof["net_profit"], "margin_pct": pe["ratios"]["net_margin_pct"],
@@ -186,9 +186,14 @@ async def run_cockpit_acceptance(st: str, e: str) -> dict:
       f"{len(pend_ids)} pending COD shipments vs {len(rem_ids)} remitted (status 'Remittance success') — disjoint.")
     T("P", "In-transit revenue is not counted as money received", rem_ids <= deliv_sids and not (rem_ids & transit_sids),
       "Money received contains only remittances of delivered COD shipments + Razorpay settlements.")
+    import cod_reconciliation
+    deliv_cod, _all = await cod_reconciliation._cod_delivered()
+    ao = cod_reconciliation.as_of_split(deliv_cod, h["to_be_received"]["as_of"])
+    ao_amt = round(sum(cod_reconciliation.collectible(x)[0] for x in ao["pending"]), 2)
     T("Q", "Delivered COD pending is shown as Money To Be Received", ck["cod"]["reconciles"] and
-      abs(h["to_be_received"]["cod_pending"] - ck["cod"]["pending"]["amount"]) < 0.01,
-      f"COD delivered ₹{ck['cod']['delivered']['amount']} = remitted ₹{ck['cod']['remitted']['amount']} + pending ₹{ck['cod']['pending']['amount']}.")
+      abs(h["to_be_received"]["cod_pending"] - ao_amt) < 0.01 and pend_ids <= deliv_sids,
+      f"To Be Received COD ₹{h['to_be_received']['cod_pending']} = delivered COD not remitted as of {h['to_be_received']['as_of']} "
+      f"(independent recompute ₹{ao_amt}); period: delivered ₹{ck['cod']['delivered']['amount']} = remitted ₹{ck['cod']['remitted']['amount']} + pending ₹{ck['cod']['pending']['amount']}.")
     T("R", "Razorpay settlement pending is shown separately", ck["razorpay"]["reconciles"] and "razorpay_settlement_pending" in h["to_be_received"],
       f"Captured ₹{ck['razorpay']['captured']['amount']} = settled ₹{ck['razorpay']['settled']['amount']} + pending ₹{ck['razorpay']['pending']['amount']}.")
     P("S", "P", "Bank receipt is not falsely assumed")

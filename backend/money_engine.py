@@ -796,6 +796,16 @@ async def receivables(st: str, e: str) -> dict:
     set_in_period = [x for x in rc if st <= (x.get("settled_date") or "") <= e]
     rz_conn = bool(await db.razorpay_payments.count_documents({}))
     cod_complete = not no_val and not stale
+    # receivable BALANCE as of period end (event-dated): delivered by E, not remitted by E
+    from cod_reconciliation import as_of_split, collectible
+    asof_d = min(e, date.today().isoformat())
+    ao = as_of_split(deliv, asof_d)
+    ao_pend = ao["pending"]
+    ao_amt = r2(sum(collectible(x)[0] for x in ao_pend))
+    rz_ao = await db.razorpay_payments.find({"status": "captured", "created_date": {"$lte": asof_d}}, {"amount": 1}).to_list(300000)
+    settled_by = {x["payment_id"] for x in rc if (x.get("settled_date") or "") <= asof_d}
+    rz_ao_pend = [p for p in rz_ao if p["_id"] not in settled_by]
+    rz_ao_amt = r2(sum(p.get("amount") or 0 for p in rz_ao_pend))
     return {
         "period": {"start": st, "end": e},
         "cod": {
@@ -825,10 +835,15 @@ async def receivables(st: str, e: str) -> dict:
                                  "label": "Razorpay Settled — Bank Receipt Not Independently Confirmed", "date_basis": "Settlement date"},
         },
         "to_be_received": {
-            "cod_pending": cod_pend, "razorpay_settlement_pending": r2(sum(p.get("amount") or 0 for p in p_pend)) if rz_conn else None,
+            "as_of": asof_d,
+            "cod_pending": ao_amt, "cod_pending_orders": len(ao_pend),
+            "cod_remitted_date_unknown": len(ao["remitted_date_unknown"]),
+            "razorpay_settlement_pending": rz_ao_amt if rz_conn else None, "razorpay_pending_payments": len(rz_ao_pend),
             "other_confirmed_receivables": None,
-            "total": r2(cod_pend + (sum(p.get("amount") or 0 for p in p_pend) if rz_conn else 0)),
+            "total": r2(ao_amt + (rz_ao_amt if rz_conn else 0)),
+            "basis": f"Balance as of {asof_d}: delivered/captured on or before it and not remitted/settled by it.",
+            "source": "CALCULATED FROM SHIPROCKET ORDER DATA + RAZORPAY",
             "excludes": "In-transit, RTO, cancelled and unshipped order value are NOT receivables.",
         },
-        "_ids": {"cod_pending": [str(x.get("shipment_id")) for x in pend], "cod_remitted": [str(x.get("shipment_id")) for x in rem_in_period]},
+        "_ids": {"cod_pending": [str(x.get("shipment_id")) for x in ao_pend], "cod_remitted": [str(x.get("shipment_id")) for x in rem_in_period]},
     }

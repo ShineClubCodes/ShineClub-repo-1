@@ -371,6 +371,9 @@ async def enrich_values(limit: int = None, only_missing: bool = True, recent_day
             upd["remittance_status"] = (str(data.get("remittance_status")).strip() or None) if data.get("remittance_status") not in (None, "") else None
             upd["remittance_date"] = (str(data.get("remittance_date")).strip() or None) if data.get("remittance_date") not in (None, "") else None
             upd["remittance_utr"] = (str(data.get("remittance_utr")).strip() or None) if data.get("remittance_utr") not in (None, "") else None
+            upd["partial_cod_value"] = data.get("partial_cod_value")
+            upd["partial_cod_collected"] = data.get("partial_cod_collected")
+            upd["remittance_checked_at"] = now_iso()
             if sh.get("order_value") is None and upd["sr_order_total"] is not None:
                 upd["order_value"] = upd["sr_order_total"]
             # LINE ITEMS — persist product breakdown so per-SKU COGS can be applied to the FULL

@@ -119,3 +119,32 @@ def test_rolling_last_30_is_30_days_ending_today():
     from datetime import date
     from cockpit import rolling_last_30
     assert rolling_last_30(date(2026, 10, 7)) == ("2026-09-08", "2026-10-07")
+
+
+def test_cod_as_of_respects_remittance_date():
+    from cod_reconciliation import as_of_split
+    s = [{"lc_delivered_date": "2026-09-25", "sr_order_total": 500, "remittance_status": "Remittance success", "remittance_date": "2026-10-03"},
+         {"lc_delivered_date": "2026-09-10", "sr_order_total": 300, "remittance_status": "Remittance success", "remittance_date": "2026-09-20"},
+         {"lc_delivered_date": "2026-10-02", "sr_order_total": 200, "remittance_status": None}]
+    sep = as_of_split(s, "2026-09-30")
+    assert [x["sr_order_total"] for x in sep["pending"]] == [500] and [x["sr_order_total"] for x in sep["remitted"]] == [300]
+    now = as_of_split(s, "2026-10-07")
+    assert [x["sr_order_total"] for x in now["pending"]] == [200] and len(now["remitted"]) == 2
+
+
+def test_cod_compare_residual_zero_and_categories_from_data():
+    from cod_reconciliation import compare
+    ours = [{"awb_number": "A1", "sr_order_total": 100}, {"awb_number": "A2", "sr_order_total": 200}, {"awb_number": "A3", "sr_order_total": 50}]
+    rep = [{"awb": "A1", "status": "pending", "cod_amount": 90}, {"awb": "A2", "status": "remitted", "cod_amount": 200},
+           {"awb": "B9", "status": "pending", "cod_amount": 70}]
+    c = compare(ours, rep, {"A1": {}, "A2": {}, "A3": {}})
+    assert c["ours"] == 350 and c["shiprocket"] == 160 and c["difference"] == 190
+    assert c["fully_explained"] and c["unexplained"] == 0
+    assert set(c["categories"]) == {"both_pending_amount_diff", "ours_pending_sr_remitted", "ours_pending_not_in_report", "sr_pending_unknown_awb"}
+
+
+def test_cod_column_mapping_keeps_unknown_raw():
+    from cod_reconciliation import map_columns
+    m = map_columns(["AWB Number", "Order ID", "COD Amount", "Remittance Date", "UTR", "Status", "Early COD Charges", "Foo"])
+    assert m["awb"] == "AWB Number" and m["cod_amount"] == "COD Amount" and m["utr"] == "UTR"
+    assert m["deductions"] == ["Early COD Charges"] and m["unmapped"] == ["Foo"]

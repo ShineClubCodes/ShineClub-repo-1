@@ -43,9 +43,9 @@ export function CockpitCards({ ck }) {
         <Row l="All open shipments now" v={`${h.revenue_in_transit.all_open_orders} · ${inr(h.revenue_in_transit.all_open_amount)}`} />
       </Card>
       <Card n={4} title="To Be Received" value={inr(tbr.total)} tone="due" testid="card-to-receive" valueClass="text-amber-300"
-        sub="Money still due from already-delivered orders" source={S.to_be_received}
+        sub={`Balance as of ${tbr.as_of} — due from delivered orders, not yet remitted/settled`} source={S.to_be_received}
         tip="Money already due from completed sales but not yet received/settled. In-transit, RTO and cancelled orders are never included.">
-        <Row l="Shiprocket COD pending" v={inr(tbr.cod_pending)} testid="tbr-cod" />
+        <Row l="COD pending (our calculation)" v={inr(tbr.cod_pending)} testid="tbr-cod" />
         <Row l="Razorpay settlement pending" v={<Money v={tbr.razorpay_settlement_pending} label="Unavailable" />} testid="tbr-razorpay" />
         <Row l="Other confirmed receivables" v="None recorded" />
       </Card>

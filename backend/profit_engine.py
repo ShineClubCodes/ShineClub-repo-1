@@ -27,7 +27,7 @@ import shiprocket_billing
 logger = logging.getLogger(__name__)
 profit_router = APIRouter(prefix="/profit", tags=["profit"])
 CACHE_TTL = 900
-ENGINE = "realized_accrual_v3"
+ENGINE = "realized_accrual_v4"
 _lc_lock = asyncio.Lock()
 _lc_progress = {"running": False}
 RECHARGE_WORDS = ("recharge", "top up", "topup", "wallet", "add funds", "ad account fund")
