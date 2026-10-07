@@ -114,7 +114,7 @@ function Tools({ plans }) {
           <Input type="date" value={p.effective_from} onChange={(e) => setP({ ...p, effective_from: e.target.value })} className="h-8 w-36" data-testid="cod-plan-from" />
           <Button size="sm" className="h-8" onClick={() => addPlan.mutate()} disabled={!p.effective_from} data-testid="cod-plan-save">Save</Button>
         </div>
-        {plans.map((x) => <p key={x.effective_from + x.plan} className="mt-1 text-slate-400">From {x.effective_from}: {x.plan} (D+{x.cycle_days}) <button onClick={() => delPlan.mutate(x._id)} className="text-red-500 ml-1"><Trash2 className="h-3 w-3 inline" /></button></p>)}
+        {plans.map((x) => <p key={x._id} className="mt-1 text-slate-400" data-testid={`cod-plan-row-${x._id}`}>From {x.effective_from}: {x.plan} (D+{x.cycle_days}) <button onClick={() => delPlan.mutate(x._id)} className="text-red-500 ml-1" aria-label="delete" data-testid={`cod-plan-delete-${x._id}`}><Trash2 className="h-3 w-3 inline" /></button></p>)}
         {!plans.length && <p className="mt-1 text-slate-500">None set — timing classification stays "unavailable" (no D+8 assumed).</p>}
       </div>
     </div>);

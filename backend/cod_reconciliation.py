@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import uuid
 from datetime import date
 
@@ -190,7 +191,7 @@ def as_of_split(deliv: list, as_of: str) -> dict:
 
 
 async def _plans():
-    return await db[PLANS].find({}, {"_id": 0}).sort("effective_from", 1).to_list(1000)
+    return await db[PLANS].find({}).sort("effective_from", 1).to_list(1000)
 
 
 def plan_for(plans, d):
@@ -439,7 +440,7 @@ def _find_url(body):
 async def report_webhook(token: str, request: Request):
     expected = os.environ["COD_REPORT_WEBHOOK_TOKEN"]
     hdr = request.headers.get("x-api-key")
-    if token != expected or (hdr is not None and hdr != expected):
+    if not secrets.compare_digest(token, expected) or (hdr is not None and not secrets.compare_digest(hdr, expected)):
         raise HTTPException(401, "invalid token")
     raw = await request.body()
     eid = hashlib.sha256(raw).hexdigest()
