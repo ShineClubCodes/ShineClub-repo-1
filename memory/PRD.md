@@ -388,3 +388,10 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Frontend: Money & Cash gains `money-razorpay-card` (Prepaid Captured / Settlement Pending / Razorpay Settled / Net Settled + fees/GST/refunds + Expected-vs-Actual) and loc-rzp-settled/loc-rzp-pending rows with SETTLED/EXPECTED confidence badges.
 - Tested: testing_agent iteration_30.json — backend 14/14 (100%), frontend 100%, zero functional issues. Webhook secret still empty (503 path correct); set RAZORPAY_WEBHOOK_SECRET in prod before enabling the dashboard webhook. Minor cleanup applied (dead ternary in get_prepaid_map).
 
+
+## Phase 28 — Razorpay webhook ACTIVATED (2026-09) — VERIFIED
+- User provided webhook secret `Shineclub1681$` (in backend .env as RAZORPAY_WEBHOOK_SECRET); backend restarted.
+- Confirmed via Razorpay Webhooks API (GET /v1/webhooks): webhook id TkxWOzQ919aU1k is ACTIVE, url = {REACT_APP_BACKEND_URL}/api/razorpay/webhook (exact match), secret_exists=true, subscribed events include payment.captured, payment.failed, refund.created/processed, settlement.processed (plus many more).
+- Receiver verified live: bad X-Razorpay-Signature → 401; valid signature → 200 ok; replayed X-Razorpay-Event-Id → duplicate_ignored; payment.captured payload upserted into razorpay_payments correctly (test doc cleaned up after).
+- Real-time Razorpay updates (captured payments, refunds, settlements) now flow into razorpay_* collections and the Money & Cash prepaid section without needing a manual sync.
+
