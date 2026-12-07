@@ -464,3 +464,13 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - NEW SyncHealth.jsx panel (active/completed/updated/newly-completed/awaiting-COD/settlement/RTO/failed cards, checkpoints, last run, full-resync button) on Business Cockpit.
 - RELIABILITY RESULTS (preview): sync#1 6m19s/1,206 API calls → sync#2 1m26s/186 calls → converged ~78s (full sync was ~12-25 min, ~5,000+ calls, OOM-killed in prod). Restart mid-sync → CancelledError + startup hook marks interrupted (no stuck running), re-run resumes cheap. Memory flat ~170MB, CPU peak 1.3%. Duplicates: 0 (financial_events/orders/shipments). Reopen cycle test PASS. Financial integrity: totals consistent (realized ₹1,319,983; to_be_received ₹0 is GENUINE — 1,078 COD remitted with UTRs, all settlements landed).
 - AWAITING USER GO-AHEAD FOR DEPLOYMENT (user gate: report first, deploy only after approval).
+
+## Phase 35 — Archived-order API exclusion + roster compare-before-write (2026-12-07) — VERIFIED (all 9 regression tests + 2 safeguards PASS)
+- User-approved targeted optimization (completion criteria / active monitoring / financial formulas unchanged):
+  A. enrich_values query now scoped with sync_completed≠true — archived orders no longer get routine /orders/show calls (incl. the 45-day late-info window). Delivered-unremitted COD, failed, missing-data records unaffected (they are active by definition).
+  B. Full resync (_run_sync incremental=False, manual ?full=true) calls enrich_values(only_missing=False) — exceptional recovery still refreshes everything incl. archived.
+  C. _sync_charges compare-before-write: roster rows compared across ALL mapped financial/operational fields (freight/RTO/COD/other charges, status, AWB, ids, mapping); only changed/new rows written, and only their orders re-enriched. Stats: processed/changed/skipped_unchanged.
+- Safeguard 1 verified live: COD report import listing an archived AWB as pending reopens it (reopened_archived=1), the reopened record is immediately re-selected for /orders/show monitoring, re-archived after re-sweep.
+- Safeguard 2 verified live: tampered archived shipment freight (999 vs 190.36) detected by compare-write (exactly 1 changed), value self-healed from roster, recalculation intact.
+- RESULTS (preview): /orders calls 305→28/run; total Shiprocket calls ~128/run; steady-state roster DB writes 3,445→0 (2,204 skipped); sync 1m04s–1m27s, status success (Meta reconnected by user); financials identical across converged runs (Meta intraday spend updates cause small genuine profit moves only); duplicates 0; dashboard regression PASS.
+- NOT DEPLOYED — awaiting user go-ahead.

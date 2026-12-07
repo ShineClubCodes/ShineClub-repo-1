@@ -330,7 +330,11 @@ async def enrich_values(limit: int = None, only_missing: bool = True, recent_day
     cfg = await _get_config()
     if not cfg:
         return {"error": "Shiprocket not connected"}
-    q = {"source_system": "shiprocket"}
+    q = {"source_system": "shiprocket", "sync_completed": {"$ne": True}}
+    # sync_completed≠true applies to EVERY condition below: archived (verified-complete) records
+    # never get routine /orders/show calls. Delivered-unremitted COD, failed and missing-data
+    # records are active by definition (completion criteria require remittance/dates), so their
+    # monitoring is unaffected. only_missing=False (manual full resync) still selects everything.
     if only_missing:
         # shipments still missing channel-order enrichment OR product line items,
         # plus (optionally) any recent shipment so late-arriving info is refreshed.

@@ -536,8 +536,22 @@ async def _sync_charges(cfg, progress: bool = True) -> dict:
         if awb:
             order_by_awb[awb] = o
 
+    # Compare-before-write: the roster API forces a full fetch, but identical rows skip the DB
+    # write. Comparison covers every financially/operationally relevant mapped field, so any
+    # genuine change (charges, status, AWB, mapping) is still written and flows into recalculation.
+    CMP_KEYS = ("sr_order_id", "awb_number", "channel_id", "channel_name", "payment_method", "is_cod",
+                "original_status", "normalized_status", "is_rto", "shipment_date", "products", "sr_zone",
+                "applied_weight", "charged_weight", "weight_discrepancy", "forward_freight",
+                "forward_freight_applied", "forward_freight_charged", "rto_freight", "cod_fee",
+                "freight_charges_raw", "has_actual_charges")
+    existing = {}
+    async for d in db.shipments.find({"source_system": "shiprocket"},
+                                     {**{k: 1 for k in CMP_KEYS}, "external_id": 1, "matched": 1,
+                                      "order_external_id": 1, "order_value": 1, "courier_name": 1}):
+        existing[str(d.get("external_id"))] = d
+
     seen_ship_ids = set()
-    total = matched = with_fwd = with_rto = 0
+    total = matched = with_fwd = with_rto = changed = skipped = 0
     order_charge_updates = {}
     for s in rows_all:
         sid = str(s.get("id") or "")
@@ -556,8 +570,6 @@ async def _sync_charges(cfg, progress: bool = True) -> dict:
             doc["order_external_id"] = mo.get("external_order_id")
             doc["order_value"] = mo.get("payment") or 0
             doc["courier_name"] = mo.get("courier_name")
-            # remember best charges for the order enrichment
-            order_charge_updates[str(mo["_id"])] = doc
         else:
             doc["matched"] = False
             doc["order_external_id"] = None
@@ -567,8 +579,20 @@ async def _sync_charges(cfg, progress: bool = True) -> dict:
             with_fwd += 1
         if doc["rto_freight"]:
             with_rto += 1
+        ex = existing.get(sid)
+        if ex is not None and all(doc.get(k) == ex.get(k) for k in CMP_KEYS) \
+                and doc["matched"] == bool(ex.get("matched")) \
+                and doc["order_external_id"] == ex.get("order_external_id") \
+                and doc["order_value"] == ex.get("order_value") \
+                and doc["courier_name"] == ex.get("courier_name"):
+            skipped += 1
+            continue
+        changed += 1
         await db_layer.upsert_external("shipments", "shiprocket", sid, doc,
                                        raw_payload=_strip_pii(s))
+        if mo:
+            # remember best charges for the order enrichment (only when the shipment changed)
+            order_charge_updates[str(mo["_id"])] = doc
 
     # enrich matched orders with actual charges (keeps order-level views accurate)
     orders_updated = 0
@@ -591,9 +615,10 @@ async def _sync_charges(cfg, progress: bool = True) -> dict:
         orders_updated += 1
 
     if progress:
-        await _set_progress(message=f"Processed {total} shipments ({matched} matched to orders)")
+        await _set_progress(message=f"Processed {total} shipments ({matched} matched · {changed} changed · {skipped} unchanged)")
     return {"shipments_processed": total, "shipments_matched": matched,
             "shipments_unmatched": total - matched, "orders_enriched": orders_updated,
+            "shipments_changed": changed, "shipments_skipped_unchanged": skipped,
             "with_forward_freight": with_fwd, "with_rto_freight": with_rto}
 
 
@@ -732,9 +757,9 @@ async def _run_sync(incremental: bool):
     if status_val in ("success", "partial"):
         try:
             from shipment_population import enrich_values
-            # Re-check all still-missing shipments PLUS any shipment from the last 45 days, so
-            # late-arriving channel order value / line items refresh on existing recent shipments.
-            await enrich_values(only_missing=True, recent_days=45)
+            # Incremental: only active records (+ 45-day late-info window, archived excluded).
+            # Full resync (manual, exceptional): refresh EVERY shipment incl. archived.
+            await enrich_values(only_missing=incremental, recent_days=45 if incremental else None)
             await db.reconciliation_cache.delete_many({})   # bust population + realized caches
             await db.shopify_ns_cache.delete_many({})
         except Exception as _e:
