@@ -1,0 +1,23 @@
+{
+  "summary": "Iteration 36 verified the incremental sync architecture end-to-end. All 7 acceptance items pass. Backend: /api/sync/health returns the full expected shape (active=70, completed=2133/2203, all active_breakdown keys, awaiting_settlement=0/₹0, non-null shiprocket+razorpay+meta checkpoints, last_run stats). /api/sync/all/progress returns 15 components, all 'success' except meta=reauth_required (KNOWN); lifecycle message contains 'Completion sweep:'. A live incremental POST /api/sync/all completed in 78 seconds (started 15:34:12 → finished 15:35:30, mode=incremental). Duplicate protection works: concurrent POST returns 409 'A full sync is already running'. Cockpit regression passes: headline.total_order_value.amount=₹2,451,827 (2203 orders), realized_revenue=₹1,319,983 (1364 orders), to_be_received.total=0 (correct per briefing). Restart safety: last_run.summary does NOT contain 'interrupted' — successful incremental run is latest. Frontend: SyncHealth renders all 8 cards + Full-resync button + checkpoints + last-sync line with correct values; window.confirm fires on Full historical resync (text: 'Run a FULL historical resync? This re-checks every order and shipment (slow)…') and was dismissed as instructed. cod-reconciliation and upcoming-cod sections still render under the Advanced accordion; upcoming-cod-empty is visible (pending=0).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_sync_health_iter36.py",
+    "/app/test_reports/pytest/iter36_sync_health.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Meta token is expired (reauth_required) — user-side action; progress endpoint correctly reports this without failing the whole run (overall status='partial').",
+    "SyncHealth section is rendered above the Advanced accordion while cod-reconciliation / upcoming-cod are inside it; discoverability is fine but worth noting for product.",
+    "Dashboard initial 401s on page load (before cookie is established) are harmless but appear in console — consider delaying initial authed queries until /auth/me resolves to clean console."
+  ],
+  "updated_files": ["/app/backend/tests/test_sync_health_iter36.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (cookie-based login)",
+  "seed_data_creation": "None — used production data (read + one incremental sync which is idempotent).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Incremental sync converges in ~1.3–1.5 min currently. 2203 shipments total (2133 archived, 70 active: 3 in transit, 2 awaiting RTO, 65 unshipped). Cockpit figures locked in: TOV ₹2,451,827 / Realized ₹1,319,983 / to_be_received 0. All sync-health-* data-testids exist. Full-resync button triggers window.confirm — always dismiss during testing. cod-reconciliation and upcoming-cod sit inside the collapsible 'Advanced (detailed operational tables & charts)' section — click it to reveal.",
+  "rca of the issue": "N/A — no bugs found."
+}
