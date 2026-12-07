@@ -61,9 +61,9 @@ async def _step(key: str, status: str, message: str = ""):
     await _set({f"components.{key}": {"status": status, "message": message, "at": now_iso()}})
 
 
-async def _run_all():
+async def _run_all(full: bool = False):
     started = now_iso()
-    await _set({"running": True, "finished": False, "started_at": started,
+    await _set({"running": True, "finished": False, "started_at": started, "mode": "full" if full else "incremental",
                 "components": {k: {"status": "pending", "message": "", "at": None} for k, _ in STEPS},
                 "summary": "Sync in progress…"})
     reauth = []
@@ -94,7 +94,7 @@ async def _run_all():
         else:
             await _set({"components.shiprocket_orders": {"status": "running", "message": "Syncing…", "at": now_iso()}})
             async with sr_lock:
-                await sr_run(incremental=False)
+                await sr_run(incremental=not full)
             cfg = await sr_cfg()
             comp = (cfg.get("sync") or {}).get("components") or {}
             trk = cfg.get("tracking_sync") or {}
@@ -203,8 +203,12 @@ async def _run_all():
         await _set({"components.lifecycle": {"status": "running", "message": "Fetching actual delivery/RTO dates…", "at": now_iso()}})
         import profit_engine
         lc = await profit_engine.enrich_lifecycle(only_missing=True)
+        import completion_engine
+        comp_stats = await completion_engine.sweep()
+        await _set({"last_run_stats": comp_stats})
         await _step("lifecycle", "success",
-                    f"{lc.get('total', 0)} checked · {lc.get('from_api', 0)} from tracking · {lc.get('unavailable', 0)} unavailable.")
+                    f"{lc.get('total', 0)} checked · {lc.get('from_api', 0)} from tracking · {lc.get('unavailable', 0)} unavailable. "
+                    f"Completion sweep: {comp_stats['newly_completed']} archived, {comp_stats['still_active']} active.")
     except Exception as e:
         await _step("lifecycle", "failed", str(e)[:200]); failed.append("lifecycle")
         logger.warning("orchestrator lifecycle step failed: %s", e)
@@ -249,8 +253,9 @@ async def _run_all():
 
 
 @sync_all_router.post("/all")
-async def sync_all(user=Depends(get_current_user)):
-    """ONE button — full production reconciliation across every integration."""
+async def sync_all(full: bool = False, user=Depends(get_current_user)):
+    """ONE button — full production reconciliation across every integration.
+    Default INCREMENTAL (active records only); ?full=true = exceptional full historical resync."""
     # Cross-replica lock (production runs >1 replica; an in-process lock is not enough).
     # Stale locks (process killed mid-sync) are stolen after 10 min without a heartbeat.
     from datetime import datetime, timezone, timedelta
@@ -277,7 +282,7 @@ async def sync_all(user=Depends(get_current_user)):
         hb = asyncio.create_task(_heartbeat())
         async with _orch_lock:
             try:
-                await _run_all()
+                await _run_all(full)
             except asyncio.CancelledError:
                 logger.error("SYNC ALL task cancelled (server restart/deploy?)")
                 try:
@@ -304,3 +309,11 @@ async def sync_all_progress(user=Depends(get_current_user)):
     st.pop("_id", None)
     st["steps"] = [{"key": k, "label": lbl} for k, lbl in STEPS]
     return st
+
+
+
+@sync_all_router.get("/health")
+async def sync_health(user=Depends(get_current_user)):
+    """Active vs completed record counts, checkpoints and last-run stats for the dashboard."""
+    import completion_engine
+    return await completion_engine.health()

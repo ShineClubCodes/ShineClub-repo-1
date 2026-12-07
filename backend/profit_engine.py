@@ -89,7 +89,7 @@ async def enrich_lifecycle(only_missing: bool = True):
     import shiprocket_integration as si
     cfg = await si._get_config()
     smap = await get_status_map()
-    ships = await db.shipments.find({"source_system": "shiprocket"},
+    ships = await db.shipments.find({"source_system": "shiprocket", "sync_completed": {"$ne": True}},
                                     {"raw_payload": 0, "line_items": 0, "products": 0}).to_list(300000)
     ev_by = defaultdict(list)
     for e in await db.shipment_events.find({}, {"_id": 0, "order_id": 1, "status": 1, "event_date": 1}).to_list(500000):

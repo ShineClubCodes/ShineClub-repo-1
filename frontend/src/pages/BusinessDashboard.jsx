@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { BUSINESS_PRESETS, periodRange, periodLabel, isoLocal } from "@/lib/periods";
 import { useSyncAll, SyncAllButton, SyncAllPanel } from "@/components/dashboard/SyncAll";
+import { SyncHealth } from "@/components/dashboard/SyncHealth";
 import { CockpitCards } from "@/components/dashboard/CockpitCards";
 import { MoneyFlow } from "@/components/dashboard/MoneyFlow";
 import { OrderLifecycle } from "@/components/dashboard/OrderLifecycle";
@@ -64,6 +65,7 @@ export default function BusinessDashboard() {
       </div>
       <PeriodBar preset={preset} setPreset={setPreset} custom={custom} setCustom={setCustom} label={label} />
       <SyncAllPanel sync={sync} />
+      <SyncHealth />
 
       {isLoading ? <div className="grid place-items-center h-64 text-slate-400"><Loader2 className="h-6 w-6 animate-spin" /></div>
         : isError || !ck ? <p className="text-sm text-red-300" data-testid="cockpit-error">Could not load the dashboard.</p> : (

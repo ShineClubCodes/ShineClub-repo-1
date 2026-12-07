@@ -223,10 +223,13 @@ async def _run_sync():
         tz_name = acct.get("timezone_name") or cfg.get("timezone") or "Asia/Kolkata"
         until = _today_in_tz(tz_name)
         created = (acct.get("created_time") or "")[:10]
+        # Rolling 60-day refresh (user-approved): daily rows upsert idempotently, and 60 days
+        # covers Meta's 28-day re-attribution window with margin. Full history stays stored.
+        rolling = until - timedelta(days=60)
         try:
-            since = date.fromisoformat(created) if created else (until - timedelta(days=1200))
+            since = max(date.fromisoformat(created), rolling) if created else rolling
         except Exception:
-            since = until - timedelta(days=1200)
+            since = rolling
         time_range = {"since": since.isoformat(), "until": until.isoformat()}
 
         fields = ("date_start,date_stop,account_id,campaign_id,campaign_name,adset_id,adset_name,"

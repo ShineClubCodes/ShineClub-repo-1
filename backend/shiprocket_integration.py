@@ -612,7 +612,9 @@ async def _run_sync(incremental: bool):
     try:
         params_base = {"per_page": 100, "sort": "ASC", "sort_by": "id"}
         if incremental and cfg.get("last_synced_at"):
-            params_base["from"] = cfg["last_synced_at"][:10]
+            from datetime import date as _date_cls, timedelta as _td
+            # creation-date filter (verified live: Shiprocket /orders has no updated-since) + 1-day overlap
+            params_base["from"] = (_date_cls.fromisoformat(cfg["last_synced_at"][:10]) - _td(days=1)).isoformat()
         page, total_pages = 1, None
         all_ids = []
         while page < 200:
@@ -653,7 +655,20 @@ async def _run_sync(incremental: bool):
             logger.error(f"Shiprocket charges sync failed: {e}")
 
         # ---- [4/5] RTO + tracking enrichment (statuses, dates, events) ----
-        await _set_progress(phase="rto", message="[4/5] RTO & tracking — updating shipment statuses…")
+        # INCREMENTAL: only ACTIVE (non-archived) shipments get per-record tracking calls;
+        # FULL: every fetched order (exceptional manual resync).
+        if incremental:
+            act = await db.shipments.find({"source_system": "shiprocket", "sync_completed": {"$ne": True}},
+                                          {"sr_order_id": 1, "shipment_id": 1, "sr_channel_order_id": 1}).to_list(100000)
+            seen = set()
+            targets = []
+            for t in [(s.get("sr_order_id"), s.get("shipment_id"), s.get("sr_channel_order_id")) for s in act] + all_ids:
+                if (t[0] or t[1]) and t not in seen:
+                    seen.add(t)
+                    targets.append(t)
+        else:
+            targets = all_ids
+        await _set_progress(phase="rto", message=f"[4/5] RTO & tracking — updating {len(targets)} active shipment(s)…")
         enriched = track_fail = 0
         sem = asyncio.Semaphore(5)
 
@@ -669,15 +684,15 @@ async def _run_sync(incremental: bool):
                 if enriched % 25 == 0:
                     await _set_progress(message=f"[4/5] RTO & tracking — {enriched}/{len(all_ids)}…")
 
-        for i in range(0, len(all_ids), 25):
-            await asyncio.gather(*[_trk(*t) for t in all_ids[i:i + 25]])
+        for i in range(0, len(targets), 25):
+            await asyncio.gather(*[_trk(*t) for t in targets[i:i + 25]])
             await asyncio.sleep(0.1)
         # tracking is best-effort (statuses also come from the authoritative /shipments);
         # only flag it as a failed component if a large share of calls failed. Tracking NEVER
         # writes to the authoritative `shipments` collection, so a failure cannot corrupt the
         # population/financials — worst case, matched-order status dates are slightly stale.
-        tracking_total = len(all_ids)
-        if all_ids and track_fail > max(10, 0.25 * len(all_ids)):
+        tracking_total = len(targets)
+        if targets and track_fail > max(10, 0.25 * len(targets)):
             tracking_ok = False
         else:
             errors = [e for e in errors if not e.startswith("track ")]
@@ -935,6 +950,11 @@ async def webhook(request: Request):
            "rto_status": norm if norm in RTO_STATUSES else "Not RTO",
            "courier_name": body.get("courier_name") or None,
            "awb_number": awb or None, "updated_at": now_iso()}
+    # Late-update reopen: an archived shipment whose status CHANGED per webhook → active again.
+    from completion_engine import reopen
+    await reopen({"awb_number": awb, "normalized_status": {"$ne": norm}} if awb
+                 else {"sr_order_id": sr_id or channel_id, "normalized_status": {"$ne": norm}},
+                 f"Shiprocket webhook status → {norm}")
     await db.orders.update_one(
         {"source_system": "shiprocket",
          "$or": [{"external_id": sr_id}, {"external_order_id": channel_id}, {"awb_number": awb}]},

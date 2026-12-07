@@ -143,6 +143,13 @@ async def _store_snapshot(rows, mapping, source, filename=None, received_at=None
             "pending_amount": _r(sum(r["cod_amount"] or 0 for r in pend)) if has_status else None,
             "pending_with_amount": sum(1 for r in pend if r["cod_amount"] is not None),
             "remitted_rows": sum(1 for r in rows if r["status"] == "remitted")}
+    # Late-update reopen: an AWB we archived as remitted but Shiprocket lists pending → active again.
+    if pend:
+        from completion_engine import reopen
+        n = await reopen({"awb_number": {"$in": [r["awb"] for r in pend]}},
+                         "Shiprocket COD report lists AWB as pending")
+        if n:
+            meta["reopened_archived"] = n
     await db[IMPORTS].insert_one(meta)
     return meta
 
