@@ -54,7 +54,14 @@ def _read(content, filename):
             if "corruption" in str(e).lower() or "seen" in str(e).lower():
                 import xlrd
                 ws = xlrd.open_workbook(file_contents=content, ignore_workbook_corruption=True).sheet_by_index(0)
-                return pd.DataFrame([[c.value for c in row] for row in ws.get_rows()], header=None)
+                rows = [[c.value for c in row] for row in ws.get_rows()]
+                if not rows:
+                    return pd.DataFrame()
+                hr = kw.get("header", 0)
+                if hr is None:
+                    return pd.DataFrame(rows)
+                header = [str(c).strip() for c in rows[hr]]
+                return pd.DataFrame(rows[hr + 1:], columns=header)
             raise
     read = (lambda **kw: pd.read_csv(io.BytesIO(content), **kw)) if is_csv else _xl
     raw = read(header=None)
