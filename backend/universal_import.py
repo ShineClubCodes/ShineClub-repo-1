@@ -400,7 +400,11 @@ async def analyze(file: UploadFile = File(...), hint_block: str = Form(None),
 
     sheet = parsed["sheets"][0]
     ident = await identify(sheet, file.filename)
-    provider = ident["provider"] if ident["provider"] != "unknown" else (hint_provider or "unknown")
+    # trust the upload tile's provider when identification is not confident (user chose the block)
+    if ident["confidence"] < 0.95 and hint_provider and hint_provider != "unknown":
+        provider = hint_provider
+    else:
+        provider = ident["provider"] if ident["provider"] != "unknown" else (hint_provider or "unknown")
     report_type = ident["report_type"]
     dest = _dest_block(provider, report_type, file.filename)
     routed = bool(hint_block and dest["block"] and dest["block"] != hint_block)
@@ -441,15 +445,20 @@ async def analyze(file: UploadFile = File(...), hint_block: str = Form(None),
     stats = _preview_stats(records) if records else {"matched": 0, "new": 0, "corrections": 0,
                                                      "conflicts": 0, "review": 0,
                                                      **_totals(records)}
+    import base64 as _b64
     session = {"_id": uuid.uuid4().hex[:16], "filename": file.filename, "created_at": now_iso(),
                "provider": provider, "report_type": report_type, "block": block,
                "hint_block": hint_block, "routed": routed, "identification": ident,
-               "sheet": {k: sheet[k] for k in ("name", "columns", "row_count", "fingerprint")},
+               "sheet": {k: sheet[k] for k in ("name", "columns", "row_count", "fingerprint", "header_row")},
                "sheets": [{k: s[k] for k in ("name", "row_count")} for s in parsed["sheets"]],
                "mapping": mapping, "records": records[:20000], "stats": stats,
-               "unsupported_note": unsupported, "status": "previewed"}
+               "unsupported_note": unsupported, "status": "previewed",
+               "_content": _b64.b64encode(content).decode()}
+    import base64 as _b64
+    session["_content"] = _b64.b64encode(content).decode()   # for commit-through pipelines
     await db[SESSIONS].insert_one(dict(session))
     session["session_id"] = session.pop("_id")
+    session.pop("_content", None)
     session["records"] = records[:200]          # full set stays server-side for commit
     session["records_total"] = stats.get("total", len(records))
     session["stats"]["total_rows"] = sheet["row_count"]
@@ -472,8 +481,19 @@ async def commit(session_id: str = Body(...), mapping: dict = Body(None),
     use_mapping = mapping or s.get("mapping") or {}
 
     if use_block in ("freight_gst", "passbook") and provider == "shiprocket":
-        raise HTTPException(400, "Shiprocket passbook/GST files commit through the existing "
-                                 "/api/shiprocket/billing/upload block (same ledger engine).")
+        # transparently route through the existing Shiprocket billing upload pipeline (same ledger)
+        import shiprocket_billing as sb
+        from blitzship_billing import emit_shiprocket_upload
+        import base64 as _b64
+        import_id = uuid.uuid4().hex[:12]
+        content = _b64.b64decode(s.get("_content", ""))
+        df = _sheet_frame(content, s["filename"], s["sheet"]["name"], s["sheet"]["header_row"])
+        rows, summary, total = sb._parse(df, use_block)
+        ledger = await emit_shiprocket_upload(use_block, rows, import_id, s["filename"], summary)
+        await db[SESSIONS].update_one({"_id": session_id}, {"$set": {"status": "committed",
+                                      "commit_stats": ledger, "committed_at": now_iso()}})
+        return {"ok": True, "provider": provider, "block": use_block, "import_id": import_id, **ledger,
+                "note": "Committed via the existing Shiprocket billing pipeline."}
     if provider == "razorpay":
         await db[SESSIONS].update_one({"_id": session_id}, {"$set": {"status": "committed",
                                       "commit_stats": s["stats"], "committed_at": now_iso()}})

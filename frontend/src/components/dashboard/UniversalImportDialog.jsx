@@ -4,7 +4,7 @@ import { Brain, CheckCircle2, AlertTriangle, HelpCircle, Loader2, GitBranch, Arr
 import { toast } from "sonner";
 import api from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { inr } from "@/components/profit/ui";
 
@@ -73,7 +73,7 @@ export function UniversalImportDialog({ open, onClose, file, hintBlock, hintProv
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) { setSession(null); onClose(); } }}>
       <DialogContent className="max-w-4xl max-h-[86vh] overflow-y-auto" data-testid="universal-import-dialog">
-        <DialogHeader><DialogTitle className="flex items-center gap-2"><Brain className="h-4 w-4 text-violet-400" />Intelligent Import — {file?.name}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle className="flex items-center gap-2"><Brain className="h-4 w-4 text-violet-400" />Intelligent Import — {file?.name}</DialogTitle><DialogDescription className="sr-only">AI-assisted import: provider/report detection, cross-verification preview, and commit into the unified ledger.</DialogDescription></DialogHeader>
         {analyze.isPending && (
           <div className="flex items-center gap-2 text-sm text-slate-400 py-8" data-testid="universal-analyzing">
             <Loader2 className="h-4 w-4 animate-spin" />Understanding the file — detecting provider, report type, columns and cross-verifying against existing records…
