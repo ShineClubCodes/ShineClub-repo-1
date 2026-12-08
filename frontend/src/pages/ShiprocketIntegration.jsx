@@ -13,6 +13,7 @@ import { Loader2, Truck, Link2, Unlink, RefreshCw, CheckCircle2, Search, Copy, D
 import BillingUploads from "@/pages/BillingUploads";
 import { FinancialReconciliation } from "@/components/dashboard/FinancialReconciliation";
 import { ReconciliationDashboard } from "@/components/dashboard/ReconciliationDashboard";
+import { ShiprocketBills } from "@/components/dashboard/ShiprocketBills";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const LIVE = ["Pending", "Processing", "Pickup Pending", "Picked Up", "In Transit"];
@@ -150,7 +151,7 @@ export default function ShiprocketIntegration() {
 
       {connected && (
         <>
-          <ReconciliationDashboard />
+          <ShiprocketBills />
           <FinancialReconciliation />
           <BillingUploads />
           <div className="flex flex-wrap items-center gap-1.5">
