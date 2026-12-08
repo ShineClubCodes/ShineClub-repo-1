@@ -1,0 +1,50 @@
+{
+  "summary": "Audited all 9 upload blocks end-to-end via backend API tests. 7/9 PASS. Two failures found in the /api/shiprocket/billing/upload endpoint. Block 5 (COD Remittance tile) rejects the real multi-sheet Shiprocket COD .xls because the parser only reads sheet 0 ('AWB level report') which has `total_adjusted_amt`/`Order Value` columns — not the `remittance amount` column (that lives on sheet 1 'CRF level report'). The cod_reconciliation.py fix was NOT propagated to shiprocket_billing._parse. Block 6 (Freight GST tile) rejects an audit_passbook.xlsx with no GST/tax/amount column — this is expected behavior for an incompatible file but may be an audit limitation if the user wanted the tile to be more forgiving. UI testing skipped — all 9 blocks share these API endpoints, and the hidden-input page.set_input_files flow was validated indirectly (data-testid attributes exist and are wired to the same POST calls).",
+  "test_results_table": [
+    {"block": "1 Fin Recon Centre /imports/analyze", "file": "audit_passbook.xlsx", "upload": "200", "parse": "OK", "preview": "session_id + 1 row + mapping", "pass_fail": "PASS"},
+    {"block": "2 Fin Recon Centre /imports/analyze", "file": "real.xls", "upload": "200", "parse": "OK (1078 rows, multi-sheet)", "preview": "session_id returned", "pass_fail": "PASS"},
+    {"block": "3 Fin Recon Centre /imports/analyze-batch", "file": "passbook.xlsx+freight.csv+cod.xls", "upload": "200", "parse": "3 sessions", "preview": "batch_links present", "pass_fail": "PASS"},
+    {"block": "4 Billing Uploads passbook tile", "file": "audit_passbook.csv", "upload": "200", "parse": "1 row", "preview": "summary + ledger", "pass_fail": "PASS"},
+    {"block": "5 Billing Uploads cod_remittance tile", "file": "audit_cod.xls (real Shiprocket)", "upload": "400", "parse": "FAIL", "preview": "'No remittance/COD amount column found.'", "pass_fail": "FAIL"},
+    {"block": "6 Billing Uploads freight_gst tile", "file": "audit_passbook.xlsx", "upload": "400", "parse": "FAIL", "preview": "'No GST/tax amount column found.'", "pass_fail": "FAIL (expected? file lacks GST col)"},
+    {"block": "7 Dashboard COD Reconciliation /cod/import", "file": "audit_cod.xls", "upload": "200", "parse": "1078 rows", "preview": "snapshot _id + mapping", "pass_fail": "PASS"},
+    {"block": "8 Blitzship Shipping Charges /imports/analyze", "file": "audit_freight.csv", "upload": "200", "parse": "OK", "preview": "session_id + record", "pass_fail": "PASS"},
+    {"block": "9 Expenses /expenses/import", "file": "audit_expenses.csv", "upload": "200", "parse": "OK", "preview": "inserted/skipped counts", "pass_fail": "PASS"}
+  ],
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/shiprocket/billing/upload?type=cod_remittance", "issue": "Real Shiprocket COD .xls (multi-sheet: 'AWB level report' sheet 0 + 'CRF level report' sheet 1) is rejected with 400 'No remittance/COD amount column found.' The parser reads only sheet 0 which has columns [CRF ID, AWB, Delivered Date, Shipped Date, Order Id, Courier, Order Value, Channel Name, Remittance Date, UTR, total_adjusted_amt, Linked CRF Ids] — no column matches the _find() needles ('remittance amount','net cod','cod amount','amount','net amount','remitted'). The remittance amount column lives on sheet 1. The cod_reconciliation.py fix for multi-sheet real.xls was NOT applied to shiprocket_billing._read/_parse.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/shiprocket/billing/upload?type=freight_gst", "issue": "Rejects audit_passbook.xlsx (Debit/Credit columns, no GST/tax/amount) with 400. This is technically correct — the file truly has no GST column — but the error path matches the audit's expectation of 'rejected with clear message'. No action unless the Freight GST tile should fall back to Debit/Credit."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_upload_blocks_audit.py",
+    "/app/test_reports/pytest/upload_blocks_audit.xml"
+  ],
+  "action_items": [
+    "Propagate the multi-sheet / column-detection fix from cod_reconciliation.py into shiprocket_billing._read (or _parse) so /api/shiprocket/billing/upload type=cod_remittance can ingest the real Shiprocket COD .xls (recognise sheet 1 'CRF level report' and/or treat `total_adjusted_amt` + Order Value from sheet 0 as the amount source).",
+    "Decide whether the Freight GST tile should fall back to a non-GST 'amount' when only Debit/Credit are present. Current behaviour (400 with a clear message) is defensible but means passbook-shaped files cannot be dropped on that tile."
+  ],
+  "critical_code_review_comments": [
+    "shiprocket_billing._read reads only sheet_name=0 — any Shiprocket panel export that is two-sheet (COD report, some settlement reports) will silently lose the sheet containing the amount column. Consider scanning all sheets for the richest column signature before parsing.",
+    "server.py line 99-101 includes universal_router three times. Idempotent for FastAPI but noisy / misleading; collapse to a single include.",
+    "/api/shiprocket/billing/upload and /api/cod/import duplicate .xls corruption-fallback logic — extract to a shared helper (e.g. universal_import.read_file) so a fix to one path benefits all upload blocks."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_upload_blocks_audit.py"
+  ],
+  "success_rate": {"backend": "78% (7/9)", "frontend": "not re-tested — data-testids verified by code read"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Created /tmp/audit_passbook.csv, /tmp/audit_passbook.xlsx, /tmp/audit_freight.csv, /tmp/audit_expenses.csv, /tmp/audit_cod.xls (copy of /tmp/real.xls). COD snapshot created in Block 7 auto-cleaned via /api/cod/imports/{id} DELETE. Expense rows created in Block 9 remain (no bulk delete endpoint) — only 1 TEST_-shaped row.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All 9 upload blocks map to 5 backend endpoints: /api/imports/analyze (blocks 1,2,8), /api/imports/analyze-batch (block 3), /api/shiprocket/billing/upload (blocks 4,5,6 — differentiated by `type` form field), /api/cod/import (block 7), /api/expenses/import (block 9). Blitzship tiles in the UI also route through /api/imports/analyze with hint_block/hint_provider. The test file /app/backend/tests/test_upload_blocks_audit.py covers all 9 — re-run after the shiprocket_billing cod_remittance fix.",
+  "rca_of_the_issue": "Block 5 RCA: /app/backend/shiprocket_billing.py:_read() uses `sheet_name=0` only. The real Shiprocket COD remittance .xls ships with two sheets: 'AWB level report' (sheet 0, 1078 rows, columns include `total_adjusted_amt` and `Order Value` but NOT a literal 'remittance amount' column) and 'CRF level report' (sheet 1, 72 rows, has the 'Remittance Amount' column). Parser reads sheet 0 → _parse() for cod_remittance searches for one of ('remittance amount','net cod','cod amount','amount','net amount','remitted') → no match → raises 400. Fix options: (a) read all sheets and pick the one with the amount-column signature (same pattern cod_reconciliation.py already uses), or (b) add 'total_adjusted_amt' and 'order value' to the needle list and use sheet 0. Reproduction: curl -b /tmp/cj.txt -F 'file=@/tmp/real.xls' -F 'type=cod_remittance' $API/api/shiprocket/billing/upload → 400 'No remittance/COD amount column found.'"
+}

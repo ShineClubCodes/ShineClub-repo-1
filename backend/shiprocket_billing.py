@@ -127,7 +127,7 @@ def _parse(df, btype):
         summary = {"freight_gst_total": round(total, 2), "columns_used": [str(c) for c in gst_cols], "rows": int(len(df))}
 
     elif btype == "cod_remittance":
-        c_amt = _find(cols, "remittance amount", "net cod", "cod amount", "amount", "net amount", "remitted")
+        c_amt = _find(cols, "remittance amount", "net cod", "cod amount", "amount", "net amount", "remitted", "order value", "cod collectable", "total adjusted")
         c_ord = _find(cols, "order id", "order_id", "channel order", "order")
         c_awb = _find(cols, "awb")
         c_utr = _find(cols, "utr", "reference", "transaction id")
