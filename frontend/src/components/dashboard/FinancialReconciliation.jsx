@@ -53,7 +53,7 @@ export function FinancialReconciliation() {
       <div className="space-y-4">
         <div className="rounded-lg border border-dashed border-white/15 bg-[#0f1219] p-4 text-center" data-testid="recon-dropzone">
           <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls,.xlsm" multiple className="hidden" data-testid="recon-file-input"
-            onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) setPending(fs); e.target.value = ""; }} />
+            onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) setPending((p) => [...p, ...fs]); e.target.value = ""; }} />
           <FileSpreadsheet className="h-6 w-6 mx-auto text-slate-500 mb-2" />
           <p className="text-sm text-slate-300 mb-1">Drop report files here, or</p>
           <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()} data-testid="recon-upload-btn">
