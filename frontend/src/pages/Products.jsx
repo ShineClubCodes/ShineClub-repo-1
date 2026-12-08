@@ -20,6 +20,63 @@ function CogsBadge({ status }) {
     : <Badge variant="outline" className="bg-amber-500/15 text-amber-300 border-amber-500/25 text-[10px]" data-testid="cogs-status-missing"><TriangleAlert className="h-3 w-3 mr-1" />COGS Missing</Badge>;
 }
 
+function CogsTimeline({ sku, onClose }) {
+  const qc = useQueryClient();
+  const { data: t, isLoading } = useQuery({
+    queryKey: ["cogs-timeline", sku],
+    queryFn: async () => (await api.get(`/finance/cogs/timeline/${encodeURIComponent(sku)}`)).data,
+    enabled: !!sku,
+  });
+  const add = useMutation({
+    mutationFn: async (p) => (await api.post("/finance/cogs/period", p)).data,
+    onSuccess: () => { toast.success("COGS period added"); qc.invalidateQueries({ queryKey: ["cogs-timeline", sku] }); },
+    onError: (e) => toast.error(e.response?.data?.detail || "Failed to add period"),
+  });
+  const [newPeriod, setNewPeriod] = useState({ unit_cogs: "", start_date: "", end_date: "", reason: "" });
+  if (isLoading) return <div className="flex items-center gap-2 text-slate-400 py-4"><Loader2 className="h-4 w-4 animate-spin" />Loading timeline…</div>;
+  const periods = t?.periods || [];
+  const gaps = t?.gaps || [];
+  return (
+    <div className="space-y-4" data-testid="cogs-timeline">
+      {periods.length > 0 ? (
+        <div className="space-y-2">
+          {periods.map((p, i) => (
+            <div key={i} className="flex items-center gap-3 text-xs bg-[#0f1219] rounded-lg px-3 py-2 border-l-2 border-amber-400" data-testid={`timeline-period-${i}`}>
+              <div className="flex-1">
+                <p className="text-slate-200 font-medium">₹{p.unit_cogs} <span className="text-slate-500">/ unit</span></p>
+                <p className="text-slate-500 text-[11px]">{p.start} → {p.end || "ongoing"}</p>
+                {p.reason && <p className="text-slate-600 text-[10px]">{p.reason}</p>}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : <p className="text-sm text-slate-500">No COGS periods defined yet.</p>}
+      {gaps.length > 0 && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3" data-testid="timeline-gaps">
+          <p className="text-xs font-medium text-amber-400 mb-1">COGS Gaps Detected</p>
+          {gaps.map((g, i) => (
+            <p key={i} className="text-[11px] text-amber-300">{g.from} → {g.to}: {g.note}</p>
+          ))}
+        </div>
+      )}
+      <div className="border-t border-white/10 pt-3 space-y-2">
+        <p className="text-xs font-medium text-slate-300">Add New COGS Period</p>
+        <div className="grid grid-cols-2 gap-2">
+          <div><p className="text-[11px] text-slate-500 mb-1">Unit COGS (₹)</p><Input type="number" value={newPeriod.unit_cogs} onChange={(e) => setNewPeriod((p) => ({ ...p, unit_cogs: e.target.value }))} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-cogs" /></div>
+          <div><p className="text-[11px] text-slate-500 mb-1">Start Date</p><Input type="date" value={newPeriod.start_date} onChange={(e) => setNewPeriod((p) => ({ ...p, start_date: e.target.value }))} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-start" /></div>
+          <div><p className="text-[11px] text-slate-500 mb-1">End Date (optional)</p><Input type="date" value={newPeriod.end_date} onChange={(e) => setNewPeriod((p) => ({ ...p, end_date: e.target.value }))} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-end" /></div>
+          <div><p className="text-[11px] text-slate-500 mb-1">Reason</p><Input value={newPeriod.reason} onChange={(e) => setNewPeriod((p) => ({ ...p, reason: e.target.value }))} placeholder="e.g. Supplier price change" className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-reason" /></div>
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" size="sm" onClick={onClose} className="border-white/10">Close</Button>
+          <Button size="sm" onClick={() => add.mutate({ sku, ...newPeriod, unit_cogs: parseFloat(newPeriod.unit_cogs) })} disabled={add.isPending || !newPeriod.unit_cogs || !newPeriod.start_date} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="timeline-add-period">
+            {add.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : null} Add Period</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function CogsCell({ product }) {
   const qc = useQueryClient();
   const [val, setVal] = useState(product.unit_cogs ?? "");
@@ -54,6 +111,8 @@ export default function Products() {
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("units");
   const [editing, setEditing] = useState(null);
+  const [timeline, setTimeline] = useState(null);
+
   const [name, setName] = useState("");
   const [cogs, setCogs] = useState("");
   const [effDate, setEffDate] = useState("");
@@ -201,12 +260,25 @@ export default function Products() {
                     <TableCell><CogsBadge status={p.cogs_status} /></TableCell>
                     <TableCell>{p.mapping_status === "ok" ? <span className="text-slate-600 text-xs">—</span> : <Badge variant="outline" className="bg-blue-500/15 text-blue-300 border-blue-500/25 text-[10px] cursor-pointer" onClick={() => { setMapping(p); setMergeInto(""); }} data-testid={`product-map-${p.product_id}`}>{p.mapping_status === "conflict" ? "Conflict" : "Variants"}</Badge>}</TableCell>
                     <TableCell className="text-slate-500 text-xs">{p.last_synced ? new Date(p.last_synced).toLocaleDateString() : "—"}</TableCell>
-                    <TableCell><Button size="sm" variant="outline" className="h-7 border-white/10 text-slate-300" onClick={() => openEdit(p)} data-testid={`product-edit-${p.product_id}`}><Pencil className="h-3.5 w-3.5" /></Button></TableCell>
+                    <TableCell>
+                      <div className="flex gap-1">
+                        <Button size="sm" variant="outline" className="h-7 border-white/10 text-slate-300" onClick={() => openEdit(p)} data-testid={`product-edit-${p.product_id}`}><Pencil className="h-3.5 w-3.5" /></Button>
+                        <Button size="sm" variant="outline" className="h-7 border-white/10 text-slate-300" onClick={() => setTimeline(p)} data-testid={`product-timeline-${p.product_id}`}><History className="h-3.5 w-3.5" /></Button>
+                      </div>
+                    </TableCell>
                   </TableRow>
                 ))}
           </TableBody>
         </Table></div>
       </Card>
+
+      {/* COGS Timeline dialog */}
+      <Dialog open={!!timeline} onOpenChange={(o) => !o && setTimeline(null)}>
+        <DialogContent className="bg-[#141821] border-white/10 text-slate-100 max-w-2xl">
+          <DialogHeader><DialogTitle className="flex items-center gap-2"><History className="h-4 w-4" /> COGS Timeline — {timeline?.name}</DialogTitle></DialogHeader>
+          <CogsTimeline sku={timeline?.sku} onClose={() => setTimeline(null)} />
+        </DialogContent>
+      </Dialog>
 
       {/* Edit COGS dialog */}
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
@@ -218,11 +290,21 @@ export default function Products() {
             <div><p className="text-xs text-slate-500 mb-1">Unit COGS (₹) — product cost only (no ads/shipping/fees)</p><Input type="number" value={cogs} onChange={(e) => setCogs(e.target.value)} placeholder="Not set" className="bg-[#0f1219] border-white/10" data-testid="product-edit-cogs" /></div>
             <div><p className="text-xs text-slate-500 mb-1">Effective from (optional) — earlier orders keep their prior cost</p><Input type="date" value={effDate} onChange={(e) => setEffDate(e.target.value)} className="bg-[#0f1219] border-white/10" data-testid="product-edit-effdate" /></div>
             {editing?.history_versions > 0 && <p className="text-[11px] text-slate-500">{editing.history_versions} historical COGS version(s) on record — past order snapshots stay stable.</p>}
+            <Button size="sm" variant="outline" className="w-full border-white/10" onClick={() => { setTimeline(editing); setEditing(null); }} data-testid="product-edit-timeline">
+              <History className="h-3.5 w-3.5 mr-1" /> View COGS Timeline</Button>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)} className="border-white/10">Cancel</Button>
             <Button onClick={() => save.mutate()} disabled={save.isPending} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="product-edit-save">{save.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null} Save COGS</Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* COGS Timeline dialog */}
+      <Dialog open={!!timeline} onOpenChange={(o) => !o && setTimeline(null)}>
+        <DialogContent className="bg-[#141821] border-white/10 text-slate-100 max-w-2xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader><DialogTitle className="flex items-center gap-2"><History className="h-4 w-4" /> COGS Timeline — {timeline?.name}</DialogTitle></DialogHeader>
+          <CogsTimeline sku={timeline?.sku || timeline?.product_id} onClose={() => setTimeline(null)} />
         </DialogContent>
       </Dialog>
 

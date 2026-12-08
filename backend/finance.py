@@ -124,6 +124,28 @@ async def upsert_cogs(payload: dict = Body(...), user=Depends(get_current_user))
     return res
 
 
+@finance_router.post("/cogs/period")
+async def add_cogs_period(payload: dict = Body(...), user=Depends(get_current_user)):
+    """Add a new COGS period for a product. Prevents overlaps; warns about gaps."""
+    sku = str(payload.get("sku") or "").strip()
+    if not sku:
+        raise HTTPException(status_code=400, detail="sku is required")
+    try:
+        res = await cogs_engine.add_cogs_period(
+            sku, payload.get("unit_cogs"), payload.get("start_date"), payload.get("end_date"),
+            reason=payload.get("reason"), user=user.get("email"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.reconciliation_cache.delete_many({})
+    return res
+
+
+@finance_router.get("/cogs/timeline/{sku}")
+async def cogs_timeline(sku: str, user=Depends(get_current_user)):
+    """Full COGS history for a product with gap detection."""
+    return await cogs_engine.get_cogs_timeline(sku)
+
+
 @finance_router.post("/cogs/recalculate")
 async def recalc_cogs(user=Depends(get_current_user)):
     """Explicit: rebuild ALL applied-COGS snapshots from current effective-dated versions."""

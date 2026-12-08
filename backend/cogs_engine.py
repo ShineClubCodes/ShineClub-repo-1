@@ -183,11 +183,16 @@ async def _cogs_history():
 
 
 def _pick_version(hist, dt):
-    """Latest version with effective_date <= dt; else the earliest (never leave uncosted)."""
+    """Latest version whose period covers dt. Respects end_date; never leaves uncosted."""
     dt = dt or date.today().isoformat()
     chosen = None
     for h in hist:
-        if (h.get("effective_date") or "") <= dt:
+        start = h.get("effective_date") or ""
+        end = h.get("end_date") or "9999-12-31"
+        if start <= dt <= end:
+            chosen = h
+            break
+        if start <= dt:
             chosen = h
     if chosen is None:
         chosen = hist[0]
@@ -221,6 +226,49 @@ async def set_cogs(sku, unit_cogs, product_name=None, effective_date=None):
     applied = await apply_cogs(only_missing=True, skus={sku})
     return {"sku": sku, "unit_cogs": doc["unit_cogs"], "effective_date": eff,
             "history": history, "backfill": applied}
+
+
+async def add_cogs_period(sku, unit_cogs, start_date, end_date=None, reason=None, user=None):
+    """Add a new COGS period for a product. Prevents overlaps; warns about gaps."""
+    sku = str(sku or "").strip()
+    if not sku:
+        raise ValueError("sku required")
+    existing = await db.cogs_config.find_one({"sku": sku}) or {}
+    history = list(existing.get("history") or [])
+    # check for overlap
+    for h in history:
+        h_end = h.get("end_date") or "9999-12-31"
+        if start_date <= h_end and (not end_date or end_date >= h.get("effective_date")):
+            raise ValueError(f"Period overlaps with existing period {h.get('effective_date')} to {h_end}")
+    history.append({
+        "unit_cogs": float(unit_cogs), "effective_date": start_date, "end_date": end_date,
+        "reason": reason, "set_at": now_iso(), "set_by": user,
+    })
+    history.sort(key=lambda h: h.get("effective_date") or "")
+    doc = {"sku": sku, "product_name": existing.get("product_name"),
+           "unit_cogs": existing.get("unit_cogs"), "history": history, "updated_at": now_iso()}
+    await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
+    return {"sku": sku, "history": history, "added": {"start": start_date, "end": end_date, "unit_cogs": unit_cogs}}
+
+
+async def get_cogs_timeline(sku):
+    """Full COGS history for a product with gap detection."""
+    doc = await db.cogs_config.find_one({"sku": sku})
+    if not doc:
+        return {"sku": sku, "periods": [], "gaps": [], "current": None}
+    history = sorted(doc.get("history") or [], key=lambda h: h.get("effective_date") or "")
+    periods, gaps = [], []
+    prev_end = None
+    for h in history:
+        start = h.get("effective_date")
+        end = h.get("end_date")
+        if prev_end and start > prev_end:
+            gaps.append({"from": prev_end, "to": start, "note": "No COGS defined for this period"})
+        periods.append({"start": start, "end": end or "ongoing", "unit_cogs": h.get("unit_cogs"),
+                        "reason": h.get("reason"), "set_at": h.get("set_at")})
+        prev_end = end
+    return {"sku": sku, "periods": periods, "gaps": gaps,
+            "current": periods[-1] if periods else None}
 
 
 # --------------------------------------------------------------------------- #
