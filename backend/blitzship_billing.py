@@ -201,9 +201,11 @@ def parse_rows(df: pd.DataFrame, block: str, mapping: dict) -> list:
     return out
 
 
-async def commit_transactions(rows: list, block: str, filename: str, mapping: dict) -> dict:
-    """Dedup + version + write. Returns stats. Re-running is fully idempotent."""
-    import_id = uuid.uuid4().hex[:12]
+async def commit_transactions(rows: list, block: str, filename: str, mapping: dict, provider: str = "blitzship",
+                              import_id: str = None, write_import_record: bool = True) -> dict:
+    """Dedup + version + write for ANY provider. Identity is provider-scoped (same AWB/amount on
+    different providers = different transactions). Re-running is fully idempotent."""
+    import_id = import_id or uuid.uuid4().hex[:12]
     stats = {"import_id": import_id, "rows": len(rows), "inserted": 0, "skipped_duplicates": 0,
              "corrections": 0, "conflicts": 0, "unmatched": 0, "undated": 0}
     ops, audit_rows = [], []
@@ -213,28 +215,86 @@ async def commit_transactions(rows: list, block: str, filename: str, mapping: di
     async def match_shipment(awb, order_ref):
         key = (awb, order_ref)
         if key not in ship_cache:
-            q = {"source_system": "blitzship",
+            q = {"source_system": provider,
                  "$or": ([{"awb_number": awb}] if awb else []) + ([{"sr_order_id": order_ref}] if order_ref else [])}
             ship_cache[key] = await db.shipments.find_one(q, {"external_id": 1, "sr_channel_order_id": 1}) if q["$or"] else None
         return ship_cache[key]
 
+    sr_ship_charge_cache = {}
+
+    async def sr_api_dedup(tx):
+        """CRITICAL cross-source rule (Shiprocket only): the API already imports actual shipment
+        charges. A manual row for the same AWB+category+amount is the SAME underlying charge →
+        reconciled_duplicate (evidence kept, never counted again). Different amount → conflict."""
+        if provider != "shiprocket" or tx["category"] not in ("forward_freight", "rto_freight", "cod_fee") or not tx.get("awb"):
+            return None
+        awb = tx["awb"]
+        if awb not in sr_ship_charge_cache:
+            sr_ship_charge_cache[awb] = await db.shipments.find_one(
+                {"source_system": "shiprocket", "awb_number": awb},
+                {"forward_freight": 1, "rto_freight": 1, "cod_fee": 1})
+        s = sr_ship_charge_cache[awb]
+        api_val = (s or {}).get(tx["category"])
+        if api_val is None:
+            return None
+        return "reconciled_duplicate" if abs(api_val - tx["amount"]) < 0.01 else "conflict_api"
+
     for i, tx in enumerate(rows):
-        fp = fingerprint("blitzship", tx["category"], tx["awb"], tx["order_ref"], tx["amount"],
+        fp = fingerprint(provider, tx["category"], tx["awb"], tx["order_ref"], tx["amount"],
                          tx["tx_date"], tx["direction"], tx["description"])
-        tx_key = f"ptx:{tx['provider_tx_id']}" if tx.get("provider_tx_id") else \
-                 f"inv:{tx['invoice_ref']}" if tx.get("invoice_ref") else f"fp:{fp}"
+        tx_key = f"ptx:{provider}:{tx['provider_tx_id']}" if tx.get("provider_tx_id") else \
+                 f"inv:{provider}:{tx['invoice_ref']}" if tx.get("invoice_ref") else f"fp:{provider}:{fp}"
         ship = await match_shipment(tx["awb"], tx["order_ref"])
         matched = bool(ship)
         if not matched:
             stats["unmatched"] += 1
         if not tx["tx_date"]:
             stats["undated"] += 1
-        doc = {**tx, "provider": "blitzship", "tx_key": tx_key, "source": "import", "block": block,
-               "fingerprint": fp, "status": "active", "matched": matched,
+        # counted_via: how this record feeds the P&L (never twice). reconciled_duplicate rows are
+        # evidence only — the charge is already counted via the provider API or another source.
+        counted_via = tx.pop("counted_via", None)
+        api_check = await sr_api_dedup(tx)
+        if api_check == "reconciled_duplicate":
+            counted_via = "reconciled_duplicate"
+            stats["api_reconciled"] = stats.get("api_reconciled", 0) + 1
+        elif api_check == "conflict_api":
+            counted_via = "conflict_review"
+            tx["conflict"] = True
+            stats["conflicts"] += 1
+        elif not counted_via:
+            if provider == "blitzship":
+                counted_via = "ledger" if tx["category"] in EXPENSE_CATEGORIES else "cash_only"
+            elif tx["category"] in ("forward_freight", "rto_freight", "cod_fee"):
+                counted_via = "reconcile_only"        # legacy path already excludes these from P&L
+            elif tx["category"] in CASH_CATEGORIES or tx["category"] == "cod_remittance":
+                counted_via = "cash_only"
+            elif tx["category"] == "freight_gst":
+                counted_via = "gst_legacy"            # P&L via legacy Freight-GST total
+            else:
+                counted_via = "passbook_legacy_counted"  # P&L via legacy passbook profit categories
+        doc = {**tx, "provider": provider, "tx_key": tx_key, "source": tx.pop("source", None) or "import",
+               "block": block, "fingerprint": fp, "status": "active", "matched": matched,
+               "counted_via": counted_via,
                "shipment_external_id": (ship or {}).get("external_id"),
                "import_id": import_id, "source_file": filename, "source_row": i + 1,
                "mapping_used": mapping, "created_at": now}
         existing = await db[TXS].find_one({"tx_key": tx_key, "status": "active"})
+        if not existing:
+            # Revival: an identical transaction was reversed (e.g. legacy same-file replacement
+            # reversed it). Restore it instead of duplicating — re-parented to this upload so
+            # future delete/replace of THIS upload reverses it correctly.
+            rev = await db[TXS].find_one({"tx_key": tx_key, "status": "reversed",
+                                          "amount": doc["amount"], "tx_date": doc["tx_date"],
+                                          "direction": doc["direction"]})
+            if rev:
+                ops.append(UpdateOne({"_id": rev["_id"]},
+                                     {"$set": {"status": "active", "revived_at": now,
+                                               "reversal_reason": None, "import_id": import_id,
+                                               "source_file": filename},
+                                      "$unset": {"reversed_at": ""}}))
+                stats["skipped_duplicates"] += 1
+                stats["revived"] = stats.get("revived", 0) + 1
+                continue
         if existing:
             same = (existing["amount"] == doc["amount"] and existing.get("tx_date") == doc["tx_date"]
                     and existing["direction"] == doc["direction"])
@@ -253,7 +313,7 @@ async def commit_transactions(rows: list, block: str, filename: str, mapping: di
                 stats["conflicts"] += 1
             stats["corrections"] += 1
         elif tx["kind"] == "reversal":
-            orig = await db[TXS].find_one({"provider": "blitzship", "status": "active", "direction": "debit",
+            orig = await db[TXS].find_one({"provider": provider, "status": "active", "direction": "debit",
                                            "amount": doc["amount"],
                                            "$or": ([{"awb": tx["awb"]}] if tx["awb"] else [{}])})
             if orig:
@@ -268,25 +328,79 @@ async def commit_transactions(rows: list, block: str, filename: str, mapping: di
         await db[TXS].bulk_write(ops, ordered=False)
 
     # light shipment enrichment: payment mode / COD amount from imports (fills what the API lacks)
-    for tx in rows:
-        if tx.get("payment_mode") and (tx.get("awb") or tx.get("order_ref")):
-            q = {"source_system": "blitzship",
-                 "$or": ([{"awb_number": tx["awb"]}] if tx.get("awb") else []) +
-                        ([{"sr_order_id": tx["order_ref"]}] if tx.get("order_ref") else []),
-                 "is_cod": None}
-            is_cod = tx["payment_mode"] == "cod"
-            upd = {"is_cod": is_cod, "payment_method": tx["payment_mode"]}
-            if tx.get("cod_amount") is not None and is_cod:
-                upd["order_value"] = tx["cod_amount"]
-            await db.shipments.update_many(q, {"$set": upd})
+    if provider == "blitzship":
+        for tx in rows:
+            if tx.get("payment_mode") and (tx.get("awb") or tx.get("order_ref")):
+                q = {"source_system": "blitzship",
+                     "$or": ([{"awb_number": tx["awb"]}] if tx.get("awb") else []) +
+                            ([{"sr_order_id": tx["order_ref"]}] if tx.get("order_ref") else []),
+                     "is_cod": None}
+                is_cod = tx["payment_mode"] == "cod"
+                upd = {"is_cod": is_cod, "payment_method": tx["payment_mode"]}
+                if tx.get("cod_amount") is not None and is_cod:
+                    upd["order_value"] = tx["cod_amount"]
+                await db.shipments.update_many(q, {"$set": upd})
 
     stats["inserted"] = stats["rows"] - stats["skipped_duplicates"]
-    imp = {"_id": import_id, "type": block, "filename": filename, "imported_at": now,
-           "status": "active", "mapping": mapping, **{k: stats[k] for k in
-           ("rows", "inserted", "skipped_duplicates", "corrections", "conflicts", "unmatched", "undated")},
-           "rows_audit": audit_rows[:5000]}
-    await db[IMPORTS].insert_one(imp)
+    if write_import_record:
+        imp = {"_id": import_id, "type": block, "provider": provider, "filename": filename, "imported_at": now,
+               "status": "active", "mapping": mapping, **{k: stats[k] for k in
+               ("rows", "inserted", "skipped_duplicates", "corrections", "conflicts", "unmatched", "undated")},
+               "rows_audit": audit_rows[:5000]}
+        await db[IMPORTS].insert_one(imp)
     await _bust_pipeline_cache()
+    return stats
+
+
+SR_CAT_MAP = {"recharge": "wallet_recharge", "gst": "freight_gst", "early_cod": "early_cod",
+              "delivery_boost": "delivery_boost", "ndr": "ndr_fee", "weight": "weight_discrepancy",
+              "rto": "rto_freight", "cod_charge": "cod_fee", "vas": "vas", "reversal": "reversal",
+              "freight": "forward_freight", "other": "other_charge"}
+
+
+async def emit_shiprocket_upload(btype: str, rows: list, upload_id: str, filename: str, summary: dict = None) -> dict:
+    """Shiprocket manual uploads (passbook / cod_remittance / freight_gst) → the SAME unified
+    financial_transactions ledger and dedup/version engine as Blitzship. Legacy upload docs and
+    P&L read paths are untouched; these records add evidence + API cross-deduplication."""
+    txs = []
+    if btype == "passbook":
+        for r in rows:
+            dr = r.get("debit") if r.get("debit") is not None else r.get("debit_amount")
+            cr = r.get("credit") if r.get("credit") is not None else r.get("credit_amount")
+            amt = dr if dr else cr
+            if not amt:
+                continue
+            cat = SR_CAT_MAP.get(r.get("category"), "other_charge")
+            txs.append({"category": cat, "kind": "reversal" if cat == "reversal" else "charge",
+                        "amount": round(float(amt), 2),
+                        "direction": "debit" if dr else "credit",
+                        "awb": r.get("awb"), "order_ref": None, "shopify_order_id": None,
+                        "provider_tx_id": None, "invoice_ref": None, "utr": None,
+                        "tx_date": r.get("date"), "description": (r.get("description") or "")[:200],
+                        "payment_mode": None, "cod_amount": None, "courier": None})
+    elif btype == "cod_remittance":
+        for r in rows:
+            if not r.get("amount"):
+                continue
+            txs.append({"category": "cod_remittance", "kind": "charge",
+                        "amount": round(float(r["amount"]), 2), "direction": "credit",
+                        "awb": r.get("awb"), "order_ref": (str(r.get("order_id")) if r.get("order_id") else None),
+                        "shopify_order_id": None, "provider_tx_id": None,
+                        "invoice_ref": r.get("utr"), "utr": r.get("utr"), "tx_date": r.get("date"),
+                        "description": "COD remittance (Shiprocket report)", "payment_mode": None,
+                        "cod_amount": None, "courier": None})
+    elif btype == "freight_gst":
+        total = (summary or {}).get("total_gst")
+        if total:
+            txs.append({"category": "freight_gst", "kind": "charge", "amount": round(float(total), 2),
+                        "direction": "debit", "awb": None, "order_ref": None, "shopify_order_id": None,
+                        "provider_tx_id": None, "invoice_ref": None, "utr": None, "tx_date": None,
+                        "description": f"Freight GST total from {filename}", "payment_mode": None,
+                        "cod_amount": None, "courier": None})
+    if not txs:
+        return {"emitted": 0}
+    stats = await commit_transactions(txs, btype, filename, {}, provider="shiprocket",
+                                      import_id=f"sr-{upload_id}", write_import_record=False)
     return stats
 
 

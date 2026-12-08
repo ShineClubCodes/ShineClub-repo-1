@@ -103,13 +103,13 @@ print("  after T5:", sup)
 make_csv("/tmp/bz_rev.csv", H, [row("TESTAWB9001", "TESTREF1", "TXNT-200", 65, "08-12-2026", "Reversal of Forward Freight")])
 t6 = curl(["-X", "POST", f"{API}/api/blitzship/imports/commit"], files={"file": ("/tmp/bz_rev.csv", None)}, data="type=additional_charges")
 txs = curl(["-X", "GET", f"{API}/api/blitzship/imports/transactions?limit=300"])
-rev = [t for t in txs.get("transactions", []) if t.get("tx_key") == "ptx:TXNT-200"]
+rev = [t for t in txs.get("transactions", []) if t.get("tx_key") == "ptx:blitzship:TXNT-200"]
 check("T6 reversal recorded as reversal linked to original", rev and rev[0]["kind"] == "reversal" and rev[0].get("reverses"), rev[:1])
 
 # ---- T7: unmatched queue + manual match
 un = curl(["-X", "GET", f"{API}/api/blitzship/imports/transactions?matched=false&limit=100"])
 check("T7 unmatched AWBs visible in queue", any(t.get("awb") == "TESTAWB9001" for t in un.get("transactions", [])), un.get("count"))
-t7 = curl(["-X", "POST", f"{API}/api/blitzship/imports/transactions/ptx:TXNT-001/match", "-H", "Content-Type: application/json", "-d", '{"shopify_order_id":"3191"}'])
+t7 = curl(["-X", "POST", f"{API}/api/blitzship/imports/transactions/ptx:blitzship:TXNT-001/match", "-H", "Content-Type: application/json", "-d", '{"shopify_order_id":"3191"}'])
 check("T7b manual match with audit", t7.get("ok") is True, t7)
 
 # ---- T8: profit engine integration

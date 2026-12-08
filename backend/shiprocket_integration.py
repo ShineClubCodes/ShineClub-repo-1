@@ -18,6 +18,7 @@ from datetime import datetime, timezone, timedelta
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Body, Request
 from cryptography.fernet import Fernet
+from pymongo import UpdateOne
 
 from database import db, now_iso
 from auth import get_current_user
@@ -549,6 +550,10 @@ async def _sync_charges(cfg, progress: bool = True) -> dict:
                                      {**{k: 1 for k in CMP_KEYS}, "external_id": 1, "matched": 1,
                                       "order_external_id": 1, "order_value": 1, "courier_name": 1}):
         existing[str(d.get("external_id"))] = d
+    # unified-ledger evidence preload: emit API-charge records when missing or amount changed
+    api_tx = {t["tx_key"]: t.get("amount")
+              async for t in db.financial_transactions.find({"source": "api"}, {"tx_key": 1, "amount": 1})}
+    api_ops = []
 
     seen_ship_ids = set()
     total = matched = with_fwd = with_rto = changed = skipped = 0
@@ -579,6 +584,25 @@ async def _sync_charges(cfg, progress: bool = True) -> dict:
             with_fwd += 1
         if doc["rto_freight"]:
             with_rto += 1
+        # Unified ledger evidence: API-sourced charges (counted via shipment fields — the ledger
+        # never re-counts them; uploads matching these become reconciled_duplicates).
+        for _cat, _val in (("forward_freight", doc.get("forward_freight")),
+                           ("rto_freight", doc.get("rto_freight")),
+                           ("cod_fee", doc.get("cod_fee"))):
+            if _val:
+                _k = f"api:sr:{sid}:{_cat}"
+                if _k not in api_tx or abs((api_tx[_k] or 0) - _val) > 0.01:
+                    _set = {"provider": "shiprocket", "tx_key": _k, "source": "api", "category": _cat,
+                            "amount": round(float(_val), 2), "direction": "debit", "kind": "charge",
+                            "awb": doc.get("awb_number"), "order_ref": doc.get("sr_channel_order_id"),
+                            "shipment_external_id": sid, "tx_date": (doc.get("shipment_date") or "")[:10] or None,
+                            "status": "active", "matched": True, "counted_via": "shipment_fields",
+                            "updated_at": now_iso()}
+                    if _k in api_tx:
+                        _set["prev_amount"] = api_tx[_k]
+                        _set["correction_note"] = "API charge updated by provider"
+                    api_ops.append(UpdateOne({"tx_key": _k},
+                                             {"$set": _set, "$setOnInsert": {"created_at": now_iso()}}, upsert=True))
         ex = existing.get(sid)
         if ex is not None and all(doc.get(k) == ex.get(k) for k in CMP_KEYS) \
                 and doc["matched"] == bool(ex.get("matched")) \
@@ -593,6 +617,11 @@ async def _sync_charges(cfg, progress: bool = True) -> dict:
         if mo:
             # remember best charges for the order enrichment (only when the shipment changed)
             order_charge_updates[str(mo["_id"])] = doc
+
+    # write unified-ledger API evidence (missing or amount-changed only — near zero on steady state)
+    for i in range(0, len(api_ops), 500):
+        if api_ops[i:i + 500]:
+            await db.financial_transactions.bulk_write(api_ops[i:i + 500], ordered=False)
 
     # enrich matched orders with actual charges (keeps order-level views accurate)
     orders_updated = 0

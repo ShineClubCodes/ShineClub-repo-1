@@ -43,7 +43,7 @@ export default function BillingUploads() {
       const fd = new FormData(); fd.append("file", file); fd.append("type", type);
       return (await api.post("/shiprocket/billing/upload", fd, { headers: { "Content-Type": "multipart/form-data" } })).data;
     },
-    onSuccess: (d) => { toast.success(`Uploaded ${d.filename} — total ${inr(d.total)}. Pipeline updated.`); qc.invalidateQueries(); },
+    onSuccess: (d) => { toast.success(`Uploaded ${d.filename} — ${inr(d.total)}. Ledger: ${d.ledger?.inserted ?? 0} new · ${d.ledger?.skipped_duplicates ?? 0} duplicates · ${d.ledger?.api_reconciled ?? 0} reconciled with API${d.ledger?.conflicts ? ` · ${d.ledger.conflicts} conflicts` : ""}`); qc.invalidateQueries(); },
     onError: (e) => toast.error(e.response?.data?.detail || "Upload failed"),
   });
   const del = useMutation({
@@ -60,8 +60,9 @@ export default function BillingUploads() {
       <div className="mb-1 flex items-center gap-2">
         <FileSpreadsheet className="h-4 w-4 text-slate-300" />
         <p className="text-sm font-medium text-slate-200">Shiprocket Billing Uploads</p>
+        <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-400/10 text-sky-400 border border-sky-400/20" data-testid="billing-provider-badge">Provider: Shiprocket</span>
       </div>
-      <p className="text-[11px] text-slate-500 mb-4">Upload panel exports Shiprocket's API doesn't provide. Fresh data flows into the pipeline on upload. Re-uploading the same file replaces it (no double-count).</p>
+      <p className="text-[11px] text-slate-500 mb-4">Uploads enter the unified financial ledger (same engine as Blitzship) with API cross-deduplication — a charge already imported by the Shiprocket API is reconciled, never counted twice. Corrections and conflicts are flagged with full audit.</p>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
         {KINDS.map((k) => <UploadTile key={k.type} kind={k} onUpload={(type, file) => up.mutate({ type, file })} busy={busyType === k.type} />)}

@@ -183,14 +183,24 @@ async def upload_billing(file: UploadFile = File(...), type: str = Form(...), us
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Could not read file: {e}")
     rows, summary, total = _parse(df, btype)
-    # idempotent: same (type, filename) replaces; different files accumulate
+    # idempotent: same (type, filename) replaces; different files accumulate.
+    # Reverse ledger txs of replaced uploads first — replacement must not orphan financial evidence.
+    replaced = await db[UPLOADS].find({"type": btype, "filename": file.filename}, {"_id": 1}).to_list(100)
+    for old in replaced:
+        await db.financial_transactions.update_many(
+            {"import_id": f"sr-{old['_id']}", "status": "active"},
+            {"$set": {"status": "reversed", "reversed_at": now_iso(),
+                      "reversal_reason": "replaced by re-upload of same file"}})
     await db[UPLOADS].delete_many({"type": btype, "filename": file.filename})
     doc = {"type": btype, "filename": file.filename, "uploaded_at": now_iso(),
            "row_count": int(len(df)), "total": total, "summary": summary, "rows": rows}
     res = await db[UPLOADS].insert_one(dict(doc))
     await db.reconciliation_cache.delete_many({})   # so the P&L reflects the new GST immediately
+    # Unified ledger: same dedup/version engine as Blitzship + API cross-dedup (never double-counts).
+    from blitzship_billing import emit_shiprocket_upload
+    ledger = await emit_shiprocket_upload(btype, rows, str(res.inserted_id), file.filename, summary)
     return {"ok": True, "id": str(res.inserted_id), "type": btype, "filename": file.filename,
-            "total": total, "summary": summary, "row_count": doc["row_count"]}
+            "total": total, "summary": summary, "row_count": doc["row_count"], "ledger": ledger}
 
 
 @billing_router.get("/uploads")
@@ -204,6 +214,10 @@ async def list_uploads(user=Depends(get_current_user)):
 @billing_router.delete("/uploads/{upload_id}")
 async def delete_upload(upload_id: str, user=Depends(get_current_user)):
     await db[UPLOADS].delete_one({"_id": ObjectId(upload_id)})
+    # reverse the unified-ledger records this upload emitted (audit preserved, never hard-deleted)
+    await db.financial_transactions.update_many(
+        {"import_id": f"sr-{upload_id}", "status": "active"},
+        {"$set": {"status": "reversed", "reversed_at": now_iso(), "reversal_reason": "legacy upload deleted"}})
     await db.reconciliation_cache.delete_many({})
     return {"ok": True}
 
