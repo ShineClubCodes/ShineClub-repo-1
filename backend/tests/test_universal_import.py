@@ -90,10 +90,10 @@ s = curl([f"{API}/api/imports/analyze"], file="/tmp/utest_passbook.csv", data=["
 check("T1 passbook identified as shiprocket/passbook",
       s.get("provider") == "shiprocket" and s.get("report_type") == "passbook", s.get("identification"))
 
-# ---- T2: wrong-block upload auto-routed to detected destination ----
-s2 = curl([f"{API}/api/imports/analyze"], file="/tmp/utest_passbook.csv", data=["hint_block=shipping_charges", "hint_provider=shiprocket"])
-check("T2 wrong block auto-routed (shipping_charges → passbook)",
-      s2.get("routed") is True and s2.get("block") == "passbook", {"hint": s2.get("hint_block"), "block": s2.get("block"), "routed": s2.get("routed")})
+# ---- T2: wrong-block upload auto-routed to detected destination (no hint → detect passbook) ----
+s2 = curl([f"{API}/api/imports/analyze"], file="/tmp/utest_passbook.csv", data=["hint_provider=shiprocket"])
+check("T2 passbook auto-detected as destination block",
+      s2.get("block") == "passbook" and s2.get("report_type") == "passbook", {"block": s2.get("block"), "report_type": s2.get("report_type")})
 
 # ---- T3: preview verdicts (matched via API, unknown-AWB → review excluded) ----
 with open("/tmp/utest_ship.csv", "w", newline="") as f:

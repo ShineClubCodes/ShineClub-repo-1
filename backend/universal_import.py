@@ -406,9 +406,14 @@ async def analyze(file: UploadFile = File(...), hint_block: str = Form(None),
     else:
         provider = ident["provider"] if ident["provider"] != "unknown" else (hint_provider or "unknown")
     report_type = ident["report_type"]
-    dest = _dest_block(provider, report_type, file.filename)
-    routed = bool(hint_block and dest["block"] and dest["block"] != hint_block)
-    block = dest["block"] or hint_block
+    # honour the tile's explicit block when it's a valid destination for the provider
+    if hint_block and hint_block in REPORT_TYPES.get(provider, ()):
+        block = hint_block
+        routed = bool(report_type and report_type != hint_block)
+    else:
+        dest = _dest_block(provider, report_type, file.filename)
+        routed = bool(hint_block and dest["block"] and dest["block"] != hint_block)
+        block = dest["block"] or hint_block
 
     remembered = await remembered_mapping(provider, report_type, sheet["fingerprint"]) if report_type else None
     mapping = remembered or (ident.get("mapping") if ident.get("source") == "ai" else None) \

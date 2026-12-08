@@ -1,0 +1,69 @@
+{
+  "summary": "Retested Universal Intelligent Import commit flows after the reported commit-bug fix. Flow 1 (Shiprocket Passbook) PASS — commit returns 200 and dialog closes. Flow 2 (Blitzship Shipping Charges) FAIL — commit still returns 400 'No destination block resolved for this file.' because the fix only routes passbook/freight_gst through the Shiprocket billing pipeline, not through the Blitzship pipeline. Hint-provider override works (provider resolved to blitzship from the tile hint) but hint_block is not honored for Blitzship when report_type is 'passbook', so use_block stays 'passbook' which is not in Blitzship's REPORT_TYPES.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "POST /api/imports/commit",
+        "issue": "Blitzship 'Shipping Charges' tile uploading a passbook-shaped CSV (Date,Description,AWB,Debit,Credit) still returns 400 'No destination block resolved for this file.' The analyze response sets provider=blitzship (via hint), block=passbook, hint_block=shipping_charges, routed=true, but commit() has transparent routing only for provider==shiprocket (universal_import.py line 483). Blitzship has no passbook/freight_gst destination, so line 502 raises 400. Fix should either (a) honor hintBlock as use_block for Blitzship, or (b) route Blitzship passbook-shaped uploads through blitzship_billing when a hintBlock like shipping_charges/rto_freight/cod_remittance is provided.",
+        "priority": "CRITICAL"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Blitzship Financial Imports → Shipping Charges upload",
+        "issue": "After commit fails with 400, the Intelligent Import dialog remains open with a persistent error toast 'No destination block resolved for this file.'. User is stuck — no legacy duplicate dialog, but recovery path is only Cancel.",
+        "affected_selectors": ["[data-testid='universal-import-dialog']", "[data-testid='universal-commit']"]
+      }
+    ],
+    "design_issues": []
+  },
+  "flow_results": [
+    {
+      "flow": "1. Shiprocket Billing Uploads → Passbook / Statement ledger",
+      "status": "PASS",
+      "analyze_status": 200,
+      "commit_status": 200,
+      "commit_body": "{\"ok\":true,\"provider\":\"shiprocket\",\"block\":\"passbook\",\"import_id\":\"sr-70ecd54f2c6c\",\"rows\":2,\"inserted\":2,\"skipped_duplicates\":0,\"corrections\":0,\"conflicts\":0,\"unmatched\":2,\"undated\":0,\"note\":\"Committed via the existing Shiprocket billing pipeline.\"}",
+      "dialog_closed": true,
+      "toast_text": "Sonner toast fires via UniversalImportDialog onSuccess (toast.success 'Committed: 2 new · 0 duplicates reconciled · 0 corrections · 0 held for review/approval'). Toast locator captured it on flow 2 error path; flow 1 toast likely faded before capture — but commit 200 + dialog close is deterministic evidence of success.",
+      "legacy_duplicate_dialog": false
+    },
+    {
+      "flow": "2. Blitzship Financial Imports → Shipping Charges",
+      "status": "FAIL",
+      "analyze_status": 200,
+      "analyze_body_excerpt": "{\"provider\":\"blitzship\",\"report_type\":\"passbook\",\"block\":\"passbook\",\"hint_block\":\"shipping_charges\",\"routed\":true, ... \"records\":[],\"unsupported_note\":\"This file could not be matched to any supported import destination...\"}",
+      "commit_status": 400,
+      "commit_body": "{\"detail\":\"No destination block resolved for this file.\"}",
+      "dialog_closed": false,
+      "toast_text": "'No destination block resolved for this file.'",
+      "legacy_duplicate_dialog": false
+    }
+  ],
+  "test_report_links": [
+    "/app/test_reports/browser_retest/flow1_dialog.png",
+    "/app/test_reports/browser_retest/flow1_after_commit.png",
+    "/app/test_reports/browser_retest/flow2_dialog.png",
+    "/app/test_reports/browser_retest/flow2_after_commit.png"
+  ],
+  "action_items": [
+    "In backend/universal_import.py commit(): add transparent routing for Blitzship uploads so that when hint_block is one of blitzship REPORT_TYPES (shipping_charges, rto_freight, cod_remittance, additional_charges, wallet_billing), the commit routes rows through blitzship_billing pipeline using hint_block as destination even if analyze set report_type to a generic 'passbook' or similar. Alternative: when hint_block is explicitly provided by the tile, prefer hint_block over the auto-detected report_type when deciding use_block (not just for low-confidence provider).",
+    "Also ensure analyze() does not force block='passbook' when the hint_block provided by a Blitzship tile is a valid Blitzship REPORT_TYPE; current response shows 'block':'passbook' and empty 'records':[] despite rows=2 — the parser needs to try the hinted block's parser before falling back."
+  ],
+  "critical_code_review_comments": [
+    "universal_import.py line 483: transparent routing hard-coded to provider==shiprocket. Need symmetric routing for Blitzship to keep the 'same engine' narrative for Shipping Charges, RTO, COD Remittance tiles.",
+    "analyze() produces records:[] and unsupported_note for a file uploaded via a specific tile — if hint_block is set, analyze should produce preview rows for that block's parser, otherwise the user sees an unactionable dialog."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "50% (1/2 commit flows)", "frontend": "50% (1/2 flows complete)"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Uploaded 2-row TEST_ CSV via Shiprocket Passbook tile — created a shiprocket billing upload record (import_id sr-70ecd54f2c6c, 2 rows, net ₹150.25). Not deleted in this run because the delete button is separate (billing-delete-{id}) and this was the user's live ledger engine; flagging for manual cleanup if desired.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Flow 1 Shiprocket passbook commit path works via sb._parse + emit_shiprocket_upload transparent routing. Flow 2 Blitzship 'Shipping Charges' still broken — provider hint is honored but block still resolves to 'passbook' so commit raises 400. Legacy duplicate dialog did NOT appear in either flow — only the universal import dialog opens (good). To re-test after fix: upload same CSV via blitz-block-shipping_charges file input and verify /api/imports/commit returns 200.",
+  "rca of the issue": "Backend universal_import.py.commit() only has transparent provider-routing for Shiprocket (provider=='shiprocket' and block in ('freight_gst','passbook')). Blitzship has no analogous branch, so a passbook-shaped CSV uploaded via the Blitzship 'Shipping Charges' tile is analyzed with block='passbook' and provider='blitzship', then falls through to the gate at line 502 which raises HTTPException(400, 'No destination block resolved...'). Reproduction: login as shop.shineclub, Dashboard → scroll to Blitzship Financial Imports → Shipping Charges → upload CSV with headers Date,Description,AWB,Debit,Credit. Mitigation: either prefer hint_block when it maps to a valid Blitzship REPORT_TYPE, or add a Blitzship-side transparent routing to the blitzship_billing pipeline parallel to the Shiprocket branch."
+}
