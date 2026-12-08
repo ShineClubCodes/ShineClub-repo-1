@@ -307,7 +307,7 @@ def _check(cid, label, ok, detail, amount=None, material=True, severity_if_bad="
 
 async def load_ledger():
     smap = await get_status_map()
-    ships = await db.shipments.find({"source_system": "shiprocket"}, {"raw_payload": 0, "products": 0}).to_list(300000)
+    ships = await db.shipments.find({"source_system": {"$in": ["shiprocket", "blitzship"]}}, {"raw_payload": 0, "products": 0}).to_list(300000)
     orders = await db.orders.find({"source_system": "shiprocket"}, {"raw_payload": 0, "items": 0}).to_list(300000)
     order_by_srid = {str(o.get("shiprocket_order_id") or o.get("sr_order_id") or ""): o for o in orders}
     for o in orders:

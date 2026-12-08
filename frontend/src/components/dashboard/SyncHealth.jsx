@@ -46,7 +46,8 @@ export function SyncHealth() {
         </div>
         <div className="flex flex-wrap gap-x-6 gap-y-1 text-[11px] text-slate-500" data-testid="sync-health-checkpoints">
           <span>Also active: {a.in_transit ?? 0} in transit · {a.unshipped ?? 0} unshipped · {a.incomplete_lifecycle_data ?? 0} missing lifecycle data{a.other ? ` · ${a.other} other` : ""}</span>
-          <span>Checkpoints — Shiprocket: {fmtTime(h.checkpoints?.shiprocket)} · Razorpay: {fmtTime(h.checkpoints?.razorpay)} · Meta: {fmtTime(h.checkpoints?.meta)}</span>
+          {h.per_provider && <span data-testid="sync-health-providers">Shiprocket: {h.per_provider.shiprocket?.active} active / {h.per_provider.shiprocket?.completed} archived · Blitzship: {h.per_provider.blitzship?.active} active / {h.per_provider.blitzship?.completed} archived</span>}
+          <span>Checkpoints — Shiprocket: {fmtTime(h.checkpoints?.shiprocket)} · Blitzship: {fmtTime(h.checkpoints?.blitzship)} · Razorpay: {fmtTime(h.checkpoints?.razorpay)} · Meta: {fmtTime(h.checkpoints?.meta)}</span>
           <span data-testid="sync-health-last-sync">Last sync: {h.last_run?.finished_at ? `${fmtTime(h.last_run.finished_at)} (${h.last_run.mode || "incremental"}${h.last_run.status ? `, ${h.last_run.status}` : ""})` : h.last_run?.running ? "running now" : "never"}</span>
         </div>
       </div>}

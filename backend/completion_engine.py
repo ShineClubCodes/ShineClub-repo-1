@@ -74,7 +74,7 @@ async def sweep() -> dict:
     linked, settled = await _settlement_maps()
     stats = {"scanned": 0, "newly_completed": 0, "still_active": 0, "fin_complete": 0}
     batch = []
-    async for s in db.shipments.find({"source_system": "shiprocket", "sync_completed": {"$ne": True}},
+    async for s in db.shipments.find({"source_system": {"$in": ["shiprocket", "blitzship"]}, "sync_completed": {"$ne": True}},
                                      {"raw_payload": 0, "line_items": 0, "products": 0}):
         c = classify_shipment(s.get("normalized_status"), smap)
         num = str(s.get("sr_channel_order_id") or "")
@@ -94,7 +94,7 @@ async def sweep() -> dict:
             batch = []
     if batch:
         await db.shipments.bulk_write(batch, ordered=False)
-    stats["total_completed"] = await db.shipments.count_documents({"source_system": "shiprocket", "sync_completed": True})
+    stats["total_completed"] = await db.shipments.count_documents({"source_system": {"$in": ["shiprocket", "blitzship"]}, "sync_completed": True})
     return stats
 
 
@@ -113,7 +113,7 @@ async def health() -> dict:
     """Sync-state summary for the dashboard health panel."""
     from shipment_population import get_status_map, classify_shipment
     smap = await get_status_map()
-    base = {"source_system": "shiprocket"}
+    base = {"source_system": {"$in": ["shiprocket", "blitzship"]}}
     total = await db.shipments.count_documents(base)
     completed = await db.shipments.count_documents({**base, "sync_completed": True})
     failed = await db.shipments.count_documents({**base, "value_enrich_failed": True})
@@ -143,12 +143,19 @@ async def health() -> dict:
     sr = await db.shiprocket_config.find_one({"_id": "singleton"}, {"last_synced_at": 1, "tracking_sync": 1})
     rz = await db.razorpay_config.find_one({"_id": "singleton"}, {"last_synced_at": 1})
     meta = await db.meta_config.find_one({"_id": "singleton"}, {"last_synced_at": 1, "token_status": 1})
+    bz = await db.blitzship_config.find_one({"_id": "singleton"}, {"last_synced_at": 1})
+    per_provider = {}
+    for p in ("shiprocket", "blitzship"):
+        t = await db.shipments.count_documents({"source_system": p})
+        c = await db.shipments.count_documents({"source_system": p, "sync_completed": True})
+        per_provider[p] = {"total": t, "completed": c, "active": t - c}
     state = await db.sync_state.find_one({"_id": "orchestrator"}, {"components": 0})
     return {
         "shipments_total": total, "completed": completed, "active": total - completed,
         "active_breakdown": act, "failed_records": failed,
+        "per_provider": per_provider,
         "awaiting_settlement": {"payments": len(pend_pays), "amount": round(sum(p.get("amount") or 0 for p in pend_pays), 2)},
         "checkpoints": {"shiprocket": (sr or {}).get("last_synced_at"), "razorpay": (rz or {}).get("last_synced_at"),
-                        "meta": (meta or {}).get("last_synced_at")},
+                        "meta": (meta or {}).get("last_synced_at"), "blitzship": (bz or {}).get("last_synced_at")},
         "last_run": {k: (state or {}).get(k) for k in ("running", "finished", "status", "summary", "started_at", "finished_at", "last_run_stats", "mode")},
     }

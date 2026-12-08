@@ -89,6 +89,9 @@ api_router.include_router(profit_router)
 api_router.include_router(cockpit_router)
 api_router.include_router(cod_router)
 api_router.include_router(webhook_router)
+from blitzship_integration import blitzship_router, blitzship_hook_router
+api_router.include_router(blitzship_router)
+api_router.include_router(blitzship_hook_router)
 app.include_router(api_router)
 
 app.add_middleware(

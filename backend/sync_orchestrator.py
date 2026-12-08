@@ -42,6 +42,7 @@ STEPS = [
     ("enrichment", "Financial-Value Enrichment"),
     ("reconciliation", "Shopify ↔ Shiprocket Reconciliation"),
     ("razorpay", "Razorpay Payments & Settlements"),
+    ("blitzship", "Blitzship Shipments"),
     ("meta", "Meta Ads"),
     ("expenses", "Expenses"),
     ("products", "Product Discovery & COGS"),
@@ -147,6 +148,23 @@ async def _run_all(full: bool = False):
     except Exception as e:
         await _step("razorpay", "failed", str(e)[:200]); failed.append("razorpay")
         logger.warning("orchestrator razorpay step failed: %s", e)
+
+    # ---- 8c. Blitzship (second shipping provider) — isolated: its failure never blocks Shiprocket ----
+    try:
+        import blitzship_integration as bz
+        if not bz._key():
+            await _step("blitzship", "skipped", "Blitzship API key not configured.")
+        else:
+            await _set({"components.blitzship": {"status": "running", "message": "Syncing active Blitzship shipments…", "at": now_iso()}})
+            r = await bz.run_sync()
+            if r.get("status") == "success":
+                await _step("blitzship", "success",
+                            f"{r.get('active_checked', 0)} active checked · {r.get('failed', 0)} failed · roster/charges/COD endpoints unpublished (Data Unavailable).")
+            else:
+                await _step("blitzship", "failed", r.get("message") or "Blitzship sync failed"); failed.append("blitzship")
+    except Exception as e:
+        await _step("blitzship", "failed", str(e)[:200]); failed.append("blitzship")
+        logger.warning("orchestrator blitzship step failed: %s", e)
 
     # ---- 9. Meta Ads (skip if not connected / reauth required) ----
     try:

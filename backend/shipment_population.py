@@ -270,7 +270,7 @@ async def compute_population(start_iso: str, end_iso: str, force: bool = False):
                 pass
     next_day = (date.fromisoformat(end_iso) + timedelta(days=1)).isoformat()
     shipments = await db.shipments.find(
-        {"source_system": "shiprocket", "shipment_date": {"$gte": start_iso, "$lt": next_day}},
+        {"source_system": {"$in": ["shiprocket", "blitzship"]}, "shipment_date": {"$gte": start_iso, "$lt": next_day}},
         {"raw_payload": 0}).to_list(300000)
     orders = await db.orders.find({"source_system": "shiprocket"}, {"raw_payload": 0}).to_list(300000)
     order_by_srid = {str(o.get("shiprocket_order_id") or o.get("sr_order_id") or ""): o for o in orders}
