@@ -1,13 +1,12 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, RotateCcw, Upload } from "lucide-react";
+import { RotateCcw, Upload } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { inr, Section } from "@/components/profit/ui";
+import { UniversalImportDialog } from "@/components/dashboard/UniversalImportDialog";
 
 const BLOCKS = [
   { key: "shipping_charges", title: "Shipping Charges", desc: "Forward freight, shipment-wise shipping/courier charges" },
@@ -44,28 +43,13 @@ function UploadBlock({ block, onPreview }) {
 
 export function BlitzshipImports() {
   const qc = useQueryClient();
-  const [preview, setPreview] = useState(null); // {block, file, data, mapping}
+  const [smart, setSmart] = useState(null); // {file, hintBlock} → universal intelligent import
   const { data: s } = useQuery({ queryKey: ["blitz-imports-summary"], queryFn: async () => (await api.get("/blitzship/imports/summary")).data });
   const { data: imports } = useQuery({ queryKey: ["blitz-imports"], queryFn: async () => (await api.get("/blitzship/imports")).data });
   const { data: unmatched } = useQuery({ queryKey: ["blitz-unmatched"], queryFn: async () => (await api.get("/blitzship/imports/transactions", { params: { matched: "false", limit: 100 } })).data });
   const refresh = () => { ["blitz-imports-summary", "blitz-imports", "blitz-unmatched", "cockpit"].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); };
 
-  const doPreview = async (block, file) => {
-    const fd = new FormData(); fd.append("file", file); fd.append("type", block);
-    try {
-      const { data } = await api.post("/blitzship/imports/preview", fd);
-      setPreview({ block, file, data, mapping: { ...data.suggested_mapping } });
-    } catch (e) { toast.error(e?.response?.data?.detail || "Could not read file"); }
-  };
-  const commit = useMutation({
-    mutationFn: async () => {
-      const fd = new FormData(); fd.append("file", preview.file); fd.append("type", preview.block);
-      fd.append("mapping", JSON.stringify(preview.mapping));
-      return (await api.post("/blitzship/imports/commit", fd)).data;
-    },
-    onSuccess: (d) => { toast.success(`Imported: ${d.inserted} new · ${d.skipped_duplicates} duplicates skipped · ${d.corrections} corrections · ${d.unmatched} unmatched`); setPreview(null); refresh(); },
-    onError: (e) => toast.error(e?.response?.data?.detail || "Import failed"),
-  });
+  const doPreview = (block, file) => setSmart({ file, hintBlock: block });
   const reverse = useMutation({
     mutationFn: async (id) => (await api.post(`/blitzship/imports/${id}/reverse`)).data,
     onSuccess: (d) => { toast.message(`Import reversed — ${d.transactions_reversed} transactions reversed (audit preserved)`); refresh(); },
@@ -130,39 +114,17 @@ export function BlitzshipImports() {
                     data-testid={`blitz-reverse-${i.id}`}><RotateCcw className="h-3 w-3 mr-1" />Reverse</Button>)}
               </div>))}
           </div>)}
-        <p className="text-[11px] text-slate-600">{cod.note} Sources: API/webhook = tracking only; financial data = your uploads or manual corrections.</p>
+        <p className="text-[11px] text-slate-600">{cod.note} Sources: API/webhook = tracking only; financial data = your uploads or manual corrections. Uploads now run through the universal intelligent importer — it detects the report, cross-verifies every row against API/ledger records, and holds corrections for your approval.</p>
       </div>
 
-      <Dialog open={!!preview} onOpenChange={(o) => !o && setPreview(null)}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto" data-testid="blitz-preview-dialog">
-          <DialogHeader><DialogTitle>Preview & map columns — {preview && BLOCKS.find((b) => b.key === preview.block)?.title}</DialogTitle></DialogHeader>
-          {preview && <div className="space-y-3">
-            <p className="text-xs text-slate-500">{preview.data.row_count} data rows in <span className="text-slate-300">{preview.file.name}</span>. Map canonical fields to file columns (auto-detected fields are pre-selected):</p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {Object.entries(FIELD_LABELS).map(([field, label]) => (
-                <div key={field} className="space-y-1">
-                  <p className="text-[11px] text-slate-500">{label}</p>
-                  <Select value={preview.mapping[field] || "__none__"} onValueChange={(v) => setPreview((p) => ({ ...p, mapping: { ...p.mapping, [field]: v === "__none__" ? undefined : v } }))}>
-                    <SelectTrigger className="h-8 text-xs" data-testid={`blitz-map-${field}`}><SelectValue placeholder="—" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none__">— not present —</SelectItem>
-                      {preview.data.columns.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>))}
-            </div>
-            <div className="rounded-lg border border-white/10 overflow-x-auto max-h-56 overflow-y-auto">
-              <table className="w-full text-xs"><thead><tr className="text-left text-slate-500 border-b border-white/10">{preview.data.columns.map((c) => <th key={c} className="p-1.5 whitespace-nowrap">{c}</th>)}</tr></thead>
-                <tbody>{preview.data.sample_rows.map((r, i) => <tr key={i} className="border-b border-white/5">{preview.data.columns.map((c) => <td key={c} className="p-1.5 text-slate-300 whitespace-nowrap">{r[c] ?? ""}</td>)}</tr>)}</tbody></table>
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setPreview(null)} data-testid="blitz-preview-cancel">Cancel</Button>
-              <Button onClick={() => commit.mutate()} disabled={commit.isPending} data-testid="blitz-preview-commit">
-                {commit.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}Commit import</Button>
-            </div>
-          </div>}
-        </DialogContent>
-      </Dialog>
+      <UniversalImportDialog
+        open={!!smart}
+        file={smart?.file}
+        hintBlock={smart?.hintBlock}
+        hintProvider="blitzship"
+        onClose={() => setSmart(null)}
+        onCommitted={() => refresh()}
+      />
     </Section>
   );
 }

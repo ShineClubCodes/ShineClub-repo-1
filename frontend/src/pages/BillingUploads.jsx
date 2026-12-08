@@ -1,10 +1,11 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { Loader2, Upload, FileSpreadsheet, Trash2, Receipt, Banknote, BookOpen } from "lucide-react";
+import { UniversalImportDialog } from "@/components/dashboard/UniversalImportDialog";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 
@@ -38,6 +39,7 @@ function UploadTile({ kind, onUpload, busy }) {
 export default function BillingUploads() {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["sr-billing"], queryFn: async () => (await api.get("/shiprocket/billing/uploads")).data });
+  const [smart, setSmart] = useState(null); // {file, hintBlock}
   const up = useMutation({
     mutationFn: async ({ type, file }) => {
       const fd = new FormData(); fd.append("file", file); fd.append("type", type);
@@ -62,10 +64,10 @@ export default function BillingUploads() {
         <p className="text-sm font-medium text-slate-200">Shiprocket Billing Uploads</p>
         <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-400/10 text-sky-400 border border-sky-400/20" data-testid="billing-provider-badge">Provider: Shiprocket</span>
       </div>
-      <p className="text-[11px] text-slate-500 mb-4">Uploads enter the unified financial ledger (same engine as Blitzship) with API cross-deduplication — a charge already imported by the Shiprocket API is reconciled, never counted twice. Corrections and conflicts are flagged with full audit.</p>
+      <p className="text-[11px] text-slate-500 mb-4">Uploads enter the unified financial ledger (same engine as Blitzship) with API cross-deduplication — a charge already imported by the Shiprocket API is reconciled, never counted twice. Corrections and conflicts are flagged with full audit. The intelligent importer detects the provider/report, cross-verifies every row against API data, and holds corrections for your approval.</p>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-        {KINDS.map((k) => <UploadTile key={k.type} kind={k} onUpload={(type, file) => up.mutate({ type, file })} busy={busyType === k.type} />)}
+        {KINDS.map((k) => <UploadTile key={k.type} kind={k} onUpload={(type, file) => setSmart({ file, hintBlock: type })} busy={busyType === k.type} />)}
       </div>
 
       <div className="grid grid-cols-3 gap-3 mb-4 text-xs" data-testid="billing-summary">
@@ -87,6 +89,15 @@ export default function BillingUploads() {
           ))}
         </div>
       )}
+
+      <UniversalImportDialog
+        open={!!smart}
+        file={smart?.file}
+        hintBlock={smart?.hintBlock}
+        hintProvider="shiprocket"
+        onClose={() => setSmart(null)}
+        onCommitted={() => qc.invalidateQueries()}
+      />
     </Card>
   );
 }
