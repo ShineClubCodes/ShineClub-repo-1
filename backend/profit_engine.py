@@ -441,12 +441,20 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
         dup_exp[(x.get("date"), x.get("amount"), (x.get("description") or "").strip().lower())] += 1
     exp_dupes = sum(n - 1 for n in dup_exp.values() if n > 1)
 
+    # Blitzship imported charges — provider-aware financial_transactions (import source only;
+    # Blitzship has no charges API). Folds into the same canonical cost buckets, separately attributed.
+    import blitzship_billing
+    bz = await blitzship_billing.get_charge_sums(st, e)
+    bz_avail = bz["available"]
+    fwd += bz["forward"]; rto_s += bz["rto"]; cod += bz["cod_fee"]
+    bz_other = bz["other"] if bz_avail else None
+
     # P&L
     gross_profit = _r(realized - cogs_total)
-    contribution = _r(gross_profit - fwd - rto_s - cod - (other_sr or 0) - gateway_fee)
+    contribution = _r(gross_profit - fwd - rto_s - cod - (other_sr or 0) - (bz_other or 0) - gateway_fee)
     after_ads = _r(contribution - meta - non_rec_tax)
     net_profit = _r(after_ads - ooe)
-    total_costs = _r(cogs_total + fwd + rto_s + cod + (other_sr or 0) + gateway_fee + meta + non_rec_tax + ooe)
+    total_costs = _r(cogs_total + fwd + rto_s + cod + (other_sr or 0) + (bz_other or 0) + gateway_fee + meta + non_rec_tax + ooe)
     pct = lambda a, b: (round(a / b * 100, 2) if b else None)  # noqa: E731
     n_deliv, n_rto = len(rv["realized"]), len(rv["rto"])
 
@@ -648,6 +656,14 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
                                  "passbook_reconciliation": {k: _r(v) for k, v in recon_pb.items()},
                                  "shipment_level": {"freight": _r(fwd), "rto": _r(rto_s), "cod_charge": _r(cod)},
                                  "note": None if other_avail else "DATA UNAVAILABLE — VAS/NDR/Delivery Boost/Early COD/adjustments are not in the Shiprocket API. Upload the passbook (Shiprocket page)."},
+            "blitzship_charges": {"amount": _r(bz["forward"] + bz["rto"] + bz["cod_fee"] + (bz_other or 0)) if bz_avail else None,
+                                  "available": bz_avail, "records": bz["records"],
+                                  "by_category": bz["by_category"],
+                                  "included_in": {"forward_shipping": bz["forward"], "rto_shipping": bz["rto"],
+                                                  "cod_handling": bz["cod_fee"], "total_costs": bz_other or 0},
+                                  "source": "Blitzship Financial Imports (manual reports — Blitzship has no financial API)",
+                                  "date_basis": "Transaction date",
+                                  "note": None if bz_avail else "DATA UNAVAILABLE — no Blitzship financial imports yet."},
             "razorpay_fees": {"amount": gateway_fee, "gst_included": rz_tax_incl, "payments": len(rz_pays),
                               "source": "Razorpay" if rz_connected else "Manual gateway fees",
                               "manual_ignored": manual_fee_total if rz_connected else 0.0},

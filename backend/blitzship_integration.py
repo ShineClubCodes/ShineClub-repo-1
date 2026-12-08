@@ -208,7 +208,7 @@ async def run_sync() -> dict:
         await asyncio.gather(*[one(s) for s in ships[i:i + 25]])
         await asyncio.sleep(0.1)
     # bust only the derived pipeline caches that consume shipment data (recomputable, narrow scope)
-    await db.reconciliation_cache.delete_many({"_id": {"$regex": "^(pop|pe)\\|"}})
+    await db.reconciliation_cache.delete_many({"_id": {"$regex": "^(pop\\||pe\\||ck\\||pe_shopify_orders$)"}})
     await db.blitzship_config.update_one(
         {"_id": CONFIG_ID},
         {"$set": {"status": "connected", "last_synced_at": now_iso(),
@@ -280,7 +280,7 @@ async def add_shipments_batch(payload: dict = Body(...), user=Depends(get_curren
     for i in range(0, len(refs), 25):
         await asyncio.gather(*[one(r) for r in refs[i:i + 25]])
     # bust only the derived pipeline caches that consume shipment data (recomputable, narrow scope)
-    await db.reconciliation_cache.delete_many({"_id": {"$regex": "^(pop|pe)\\|"}})
+    await db.reconciliation_cache.delete_many({"_id": {"$regex": "^(pop\\||pe\\||ck\\||pe_shopify_orders$)"}})
     return res
 
 
