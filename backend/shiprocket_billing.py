@@ -44,9 +44,13 @@ def _find(cols, *keys):
 
 
 def _read(content, filename):
-    is_csv = (filename or "").lower().endswith(".csv")
-    read = (lambda **kw: pd.read_csv(io.BytesIO(content), **kw)) if is_csv else \
-           (lambda **kw: pd.read_excel(io.BytesIO(content), sheet_name=0, **kw))
+    name = (filename or "").lower()
+    is_csv = name.endswith(".csv")
+    if is_csv:
+        read = lambda **kw: pd.read_csv(io.BytesIO(content), **kw)
+    else:
+        engine = "xlrd" if name.endswith(".xls") else "openpyxl"
+        read = lambda **kw: pd.read_excel(io.BytesIO(content), sheet_name=0, engine=engine, **kw)
     raw = read(header=None)
     header_row = 0
     for i in range(min(15, len(raw))):

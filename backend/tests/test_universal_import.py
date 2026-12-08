@@ -194,5 +194,26 @@ s10 = curl([f"{API}/api/imports/analyze"], file="/tmp/utest_amb.csv", data=["hin
 rev = next((r for r in s10.get("records", []) if r.get("awb") == "UTESTAMBIG1"), None)
 check("T10 ambiguous row → review, excluded from financials", rev and rev.get("verdict") == "review", rev and rev.get("verdict"))
 
+# ---- T11: file-format parsing (xlsx/xlsm/csv) ----
+import pandas as pd
+df = pd.DataFrame({"Date":["05-12-2026"],"Description":["UTEST fmt"],"AWB":["AWB1"],"Debit":[50.0],"Credit":[""]})
+buf = io.BytesIO(); df.to_excel(buf, index=False, engine="openpyxl"); open("/tmp/utest_fmt.xlsx","wb").write(buf.getvalue())
+s11 = curl([f"{API}/api/imports/analyze"], file="/tmp/utest_fmt.xlsx", data=["hint_block=passbook", "hint_provider=shiprocket"])
+check("T11 xlsx parsed (openpyxl)", s11.get("sheet", {}).get("row_count") == 1, s11.get("sheet"))
+buf2 = io.BytesIO(); df.to_excel(buf2, index=False, engine="openpyxl"); open("/tmp/utest_fmt.xlsm","wb").write(buf2.getvalue())
+s11b = curl([f"{API}/api/imports/analyze"], file="/tmp/utest_fmt.xlsm", data=["hint_block=passbook", "hint_provider=shiprocket"])
+check("T11 xlsm parsed (openpyxl)", s11b.get("sheet", {}).get("row_count") == 1, s11b.get("sheet"))
+s11c = curl([f"{API}/api/imports/analyze"], file="/tmp/utest_passbook.csv", data=["hint_block=passbook", "hint_provider=shiprocket"])
+check("T11 csv parsed", s11c.get("sheet", {}).get("row_count") == 2, s11c.get("sheet"))
+
+# ---- T12: multi-sheet workbook (all sheets surfaced) ----
+buf3 = io.BytesIO()
+with pd.ExcelWriter(buf3, engine="openpyxl") as xw:
+    df.to_excel(xw, index=False, header=False, sheet_name="Freight")
+    df.to_excel(xw, index=False, header=False, sheet_name="COD")
+open("/tmp/utest_multi.xlsx","wb").write(buf3.getvalue())
+s12 = curl([f"{API}/api/imports/analyze"], file="/tmp/utest_multi.xlsx", data=["hint_block=passbook", "hint_provider=shiprocket"])
+check("T12 multi-sheet workbook surfaces sheets", len(s12.get("sheets", [])) == 2, s12.get("sheets"))
+
 print("\n%d/%d PASS" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)

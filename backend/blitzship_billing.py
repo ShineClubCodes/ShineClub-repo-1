@@ -142,11 +142,13 @@ def fingerprint(provider, category, awb, order_ref, amount, tx_date, direction, 
 
 def _read(content: bytes, filename: str) -> pd.DataFrame:
     name = (filename or "").lower()
-    if name.endswith((".xlsx", ".xls")):
-        return pd.read_excel(io.BytesIO(content))
+    if name.endswith(".xls"):
+        return pd.read_excel(io.BytesIO(content), engine="xlrd")
+    if name.endswith((".xlsx", ".xlsm")):
+        return pd.read_excel(io.BytesIO(content), engine="openpyxl")
     try:
         return pd.read_csv(io.BytesIO(content))
-    except Exception:
+    except UnicodeDecodeError:
         return pd.read_csv(io.BytesIO(content), encoding="latin1")
 
 

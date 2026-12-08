@@ -311,7 +311,8 @@ async def import_expenses(file: UploadFile = File(...), mode: str = Form("append
     def _read(**kw):
         if is_csv:
             return pd.read_csv(io.BytesIO(content), **kw)
-        return pd.read_excel(io.BytesIO(content), sheet_name=0, **kw)
+        engine = "xlrd" if name.endswith(".xls") else "openpyxl"
+        return pd.read_excel(io.BytesIO(content), sheet_name=0, engine=engine, **kw)
 
     try:
         raw = _read(header=None)

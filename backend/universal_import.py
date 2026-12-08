@@ -91,18 +91,32 @@ def _header_row(raw: pd.DataFrame) -> int:
     return 0
 
 
+def _read_excel(content: bytes, filename: str, sheet_name=None):
+    """Explicit engine selection: .xls → xlrd, .xlsx/.xlsm → openpyxl. Never guess by content."""
+    name = (filename or "").lower()
+    if name.endswith(".xls"):
+        return pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, header=None, engine="xlrd")
+    if name.endswith((".xlsx", ".xlsm")):
+        return pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, header=None, engine="openpyxl")
+    raise HTTPException(400, f"Unsupported Excel format for '{filename}'. Use .xls, .xlsx or .xlsm.")
+
+
+def _read_csv(content: bytes):
+    try:
+        return pd.read_csv(io.BytesIO(content), header=None)
+    except UnicodeDecodeError:
+        return pd.read_csv(io.BytesIO(content), header=None, encoding="latin1")
+
+
 def read_file(content: bytes, filename: str) -> dict:
     """→ {sheets: [{name, columns, row_count, header_row, sample, fingerprint}]}.
-    Supports csv/xls/xlsx, multi-sheet workbooks, leading banner rows."""
+    Supports csv/xls/xlsm/xlsx, multi-sheet workbooks, leading banner rows."""
     name = (filename or "").lower()
     sheets = []
-    if name.endswith((".xlsx", ".xls")):
-        frames = pd.read_excel(io.BytesIO(content), sheet_name=None, header=None)
+    if name.endswith((".xlsx", ".xlsm", ".xls")):
+        frames = _read_excel(content, filename, sheet_name=None)
     else:
-        try:
-            frames = {"Sheet1": pd.read_csv(io.BytesIO(content), header=None)}
-        except Exception:
-            frames = {"Sheet1": pd.read_csv(io.BytesIO(content), header=None, encoding="latin1")}
+        frames = {"Sheet1": _read_csv(content)}
     for sname, raw in frames.items():
         if raw is None or raw.empty:
             continue
@@ -123,13 +137,10 @@ def read_file(content: bytes, filename: str) -> dict:
 
 def _sheet_frame(content: bytes, filename: str, sheet_name: str, header_row: int) -> pd.DataFrame:
     name = (filename or "").lower()
-    if name.endswith((".xlsx", ".xls")):
-        raw = pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, header=None)
+    if name.endswith((".xlsx", ".xlsm", ".xls")):
+        raw = _read_excel(content, filename, sheet_name=sheet_name)
     else:
-        try:
-            raw = pd.read_csv(io.BytesIO(content), header=None)
-        except Exception:
-            raw = pd.read_csv(io.BytesIO(content), header=None, encoding="latin1")
+        raw = _read_csv(content)
     df = raw.iloc[header_row:].copy()
     df.columns = [str(c).strip() for c in df.iloc[0].tolist()]
     return df.iloc[1:].dropna(how="all")
