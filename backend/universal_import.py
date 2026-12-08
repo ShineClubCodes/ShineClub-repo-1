@@ -92,13 +92,30 @@ def _header_row(raw: pd.DataFrame) -> int:
 
 
 def _read_excel(content: bytes, filename: str, sheet_name=None):
-    """Explicit engine selection: .xls → xlrd, .xlsx/.xlsm → openpyxl. Never guess by content."""
+    """Explicit engine selection: .xls → xlrd, .xlsx/.xlsm → openpyxl. Never guess by content.
+    Legacy .xls exports (e.g. Shiprocket COD reports) can have a non-fatal OLE2 FAT-chain quirk
+    ('Workbook corruption: seen[..] == 4'); xlrd's ignore_workbook_corruption=True is the
+    documented, safe way to parse those — data is still read correctly."""
     name = (filename or "").lower()
-    if name.endswith(".xls"):
-        return pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, header=None, engine="xlrd")
-    if name.endswith((".xlsx", ".xlsm")):
-        return pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, header=None, engine="openpyxl")
-    raise HTTPException(400, f"Unsupported Excel format for '{filename}'. Use .xls, .xlsx or .xlsm.")
+    try:
+        if name.endswith(".xls"):
+            try:
+                return pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, header=None, engine="xlrd")
+            except Exception as e:
+                if "corruption" in str(e).lower() or "seen" in str(e).lower():
+                    import xlrd
+                    wb = xlrd.open_workbook(file_contents=content, ignore_workbook_corruption=True)
+                    if sheet_name is None:
+                        return {ws.name: pd.DataFrame([[c.value for c in row] for row in ws.get_rows()]) for ws in wb.sheets()}
+                    return pd.DataFrame([[c.value for c in row] for row in wb.sheet_by_name(sheet_name).get_rows()])
+                raise
+        if name.endswith((".xlsx", ".xlsm")):
+            return pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, header=None, engine="openpyxl")
+        raise HTTPException(400, f"Unsupported Excel format for '{filename}'. Use .xls, .xlsx or .xlsm.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, f"Could not read Excel file '{filename}': {e}")
 
 
 def _read_csv(content: bytes):

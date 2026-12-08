@@ -311,8 +311,15 @@ async def import_expenses(file: UploadFile = File(...), mode: str = Form("append
     def _read(**kw):
         if is_csv:
             return pd.read_csv(io.BytesIO(content), **kw)
-        engine = "xlrd" if name.endswith(".xls") else "openpyxl"
-        return pd.read_excel(io.BytesIO(content), sheet_name=0, engine=engine, **kw)
+        try:
+            engine = "xlrd" if name.endswith(".xls") else "openpyxl"
+            return pd.read_excel(io.BytesIO(content), sheet_name=0, engine=engine, **kw)
+        except Exception as e:
+            if "corruption" in str(e).lower() or "seen" in str(e).lower():
+                import xlrd
+                ws = xlrd.open_workbook(file_contents=content, ignore_workbook_corruption=True).sheet_by_index(0)
+                return pd.DataFrame([[c.value for c in row] for row in ws.get_rows()], header=None)
+            raise
 
     try:
         raw = _read(header=None)

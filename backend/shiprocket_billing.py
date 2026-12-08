@@ -46,11 +46,17 @@ def _find(cols, *keys):
 def _read(content, filename):
     name = (filename or "").lower()
     is_csv = name.endswith(".csv")
-    if is_csv:
-        read = lambda **kw: pd.read_csv(io.BytesIO(content), **kw)
-    else:
-        engine = "xlrd" if name.endswith(".xls") else "openpyxl"
-        read = lambda **kw: pd.read_excel(io.BytesIO(content), sheet_name=0, engine=engine, **kw)
+    def _xl(**kw):
+        try:
+            engine = "xlrd" if name.endswith(".xls") else "openpyxl"
+            return pd.read_excel(io.BytesIO(content), sheet_name=0, engine=engine, **kw)
+        except Exception as e:
+            if "corruption" in str(e).lower() or "seen" in str(e).lower():
+                import xlrd
+                ws = xlrd.open_workbook(file_contents=content, ignore_workbook_corruption=True).sheet_by_index(0)
+                return pd.DataFrame([[c.value for c in row] for row in ws.get_rows()], header=None)
+            raise
+    read = (lambda **kw: pd.read_csv(io.BytesIO(content), **kw)) if is_csv else _xl
     raw = read(header=None)
     header_row = 0
     for i in range(min(15, len(raw))):

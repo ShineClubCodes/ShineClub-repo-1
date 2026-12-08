@@ -142,11 +142,19 @@ def fingerprint(provider, category, awb, order_ref, amount, tx_date, direction, 
 
 def _read(content: bytes, filename: str) -> pd.DataFrame:
     name = (filename or "").lower()
-    if name.endswith(".xls"):
-        return pd.read_excel(io.BytesIO(content), engine="xlrd")
-    if name.endswith((".xlsx", ".xlsm")):
-        return pd.read_excel(io.BytesIO(content), engine="openpyxl")
     try:
+        if name.endswith(".xls"):
+            try:
+                return pd.read_excel(io.BytesIO(content), engine="xlrd")
+            except Exception as e:
+                if "corruption" in str(e).lower() or "seen" in str(e).lower():
+                    import xlrd
+                    ws = xlrd.open_workbook(file_contents=content, ignore_workbook_corruption=True).sheet_by_index(0)
+                    rows = [[c.value for c in row] for row in ws.get_rows()]
+                    return pd.DataFrame(rows[1:], columns=[str(c).strip() for c in rows[0]]) if rows else pd.DataFrame()
+                raise
+        if name.endswith((".xlsx", ".xlsm")):
+            return pd.read_excel(io.BytesIO(content), engine="openpyxl")
         return pd.read_csv(io.BytesIO(content))
     except UnicodeDecodeError:
         return pd.read_csv(io.BytesIO(content), encoding="latin1")
