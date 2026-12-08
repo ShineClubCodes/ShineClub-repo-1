@@ -128,14 +128,36 @@ def map_track(data: dict) -> dict:
 
 async def upsert_from_track(order_ref: str, data: dict) -> tuple:
     """Fetch-mapped track data → idempotent shipment upsert + dedup'd tracking events.
-    Never overwrites a Shiprocket shipment: identity is (source_system='blitzship', waybill)."""
+    Never overwrites a Shiprocket shipment: identity is (source_system='blitzship', external_id).
+    Pickup-pending orders without an AWB are keyed 'orderref:{ref}' and upgraded to the waybill
+    once Blitzship assigns one (same record, never a duplicate)."""
     doc = map_track(data)
-    if not doc["shipment_id"]:
-        raise HTTPException(502, "Blitzship track payload has no waybill")
+    ref_key = doc["sr_order_id"] or str(order_ref)
+    if not ref_key and not doc["shipment_id"]:
+        raise HTTPException(502, "Blitzship track payload has no waybill or order reference")
+    # Identity resolution: same logical shipment may appear waybill-keyed, orderref-keyed, or
+    # in a waybill-less track view. Merge by (external_id OR sr_order_id) — never duplicate.
+    existing = await db.shipments.find_one(
+        {"source_system": "blitzship",
+         "$or": [{"external_id": doc["shipment_id"] or f"orderref:{ref_key}"},
+                 {"sr_order_id": ref_key}]})
+    if existing:
+        q = {"_id": existing["_id"]}                                   # always update the found record
+        if str(existing["external_id"]).startswith("orderref:") and doc["awb_number"]:
+            pass                                                     # upgrade: adopt waybill identity
+        else:
+            doc["shipment_id"] = existing["external_id"]             # keep established identity
+        if not doc["awb_number"]:
+            doc["awb_number"] = existing.get("awb_number")           # never downgrade the AWB
+    elif not doc["shipment_id"]:
+        doc["shipment_id"] = f"orderref:{ref_key}"
+        q = {"source_system": "blitzship", "external_id": doc["shipment_id"]}
+    else:
+        q = {"source_system": "blitzship", "external_id": doc["shipment_id"]}
     now = now_iso()
     stored = await db.shipments.find_one_and_update(
-        {"source_system": "blitzship", "external_id": doc["shipment_id"]},
-        {"$set": {**doc, "updated_at": now},
+        q,
+        {"$set": {**doc, "external_id": doc["shipment_id"], "updated_at": now},
          "$setOnInsert": {"created_at": now}},
         upsert=True, return_document=True)
     inserted = 0
@@ -185,7 +207,8 @@ async def run_sync() -> dict:
     for i in range(0, len(ships), 25):
         await asyncio.gather(*[one(s) for s in ships[i:i + 25]])
         await asyncio.sleep(0.1)
-    await db.reconciliation_cache.delete_many({})
+    # bust only the derived pipeline caches that consume shipment data (recomputable, narrow scope)
+    await db.reconciliation_cache.delete_many({"_id": {"$regex": "^(pop|pe)\\|"}})
     await db.blitzship_config.update_one(
         {"_id": CONFIG_ID},
         {"$set": {"status": "connected", "last_synced_at": now_iso(),
@@ -224,6 +247,41 @@ async def add_shipment(payload: dict = Body(...), user=Depends(get_current_user)
     stored, events = await upsert_from_track(ref, data)
     return {"ok": True, "waybill": stored.get("awb_number"), "order_ref": stored.get("sr_order_id"),
             "status": stored.get("normalized_status"), "events_stored": events}
+
+
+@blitzship_router.post("/shipments/batch")
+async def add_shipments_batch(payload: dict = Body(...), user=Depends(get_current_user)):
+    """Onboarding backfill: import many Blitzship refs (waybills or order refs) at once.
+    Validated, deduped, per-ref results; already-known refs are never re-created."""
+    refs = payload.get("refs")
+    if not isinstance(refs, list) or not refs:
+        raise HTTPException(400, "refs must be a non-empty list of waybills/order refs")
+    refs = list(dict.fromkeys(str(r).strip() for r in refs if str(r or "").strip()))[:500]
+    known = {d["external_id"] async for d in db.shipments.find({"source_system": "blitzship"}, {"external_id": 1})}
+    res = {"total": len(refs), "imported": 0, "already_known": 0, "failed": 0, "results": []}
+    sem = asyncio.Semaphore(5)
+
+    async def one(ref):
+        async with sem:
+            if ref in known or f"orderref:{ref}" in known:
+                res["already_known"] += 1
+                res["results"].append({"ref": ref, "status": "already_known"})
+                return
+            try:
+                data = await fetch_track(ref)
+                stored, _ = await upsert_from_track(ref, data)
+                res["imported"] += 1
+                res["results"].append({"ref": ref, "status": "imported",
+                                       "waybill": stored.get("awb_number"), "normalized": stored.get("normalized_status")})
+            except Exception as e:
+                res["failed"] += 1
+                res["results"].append({"ref": ref, "status": "failed", "error": str(e)[:150]})
+
+    for i in range(0, len(refs), 25):
+        await asyncio.gather(*[one(r) for r in refs[i:i + 25]])
+    # bust only the derived pipeline caches that consume shipment data (recomputable, narrow scope)
+    await db.reconciliation_cache.delete_many({"_id": {"$regex": "^(pop|pe)\\|"}})
+    return res
 
 
 @blitzship_router.get("/webhook-info")
