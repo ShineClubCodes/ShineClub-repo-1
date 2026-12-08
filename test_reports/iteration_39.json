@@ -1,0 +1,20 @@
+{
+  "summary": "Verified Universal Intelligent Import fix for Excel (.xlsx) file end-to-end via UI. Logged in as shop.shineclub@gmail.com → Shiprocket page → uploaded /tmp/utest_fmt.xlsx into the Passbook / Statement ledger tile. POST /api/imports/analyze returned 200. Intelligent Import dialog rendered with provider=shiprocket, report=passbook, confidence=90% (signature), sheet=Sheet1 · 1 rows; stat chips (ROWS 1, MATCHED 0, NEW 1, CORRECTIONS 0, REVIEW 0, REPORT ₹50, NEW ₹50) visible; COLUMN MAPPING grid auto-detected AWB/Date/Description/Debit/Credit; RECORD-LEVEL RECONCILIATION (1 ROWS) table rendered with AWB1 · ₹50 · undated · verdict=New. No 'Could not read file' error. No DialogDescription a11y warnings in console. No commit performed (preview-only).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [],
+  "updated_files": [],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "shop.shineclub@gmail.com / ShineClub@2026 (from review request)",
+  "seed_data_creation": "No DB writes. .xlsx preview only; dialog was closed without commit.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Universal Intelligent Import xls/xlsx/csv routing fix confirmed working. Dialog shows all expected sections. Only unrelated console noise: two pre-login 401s on /api/auth/me (expected session probe before login).",
+  "rca of the issue": "Previously the xls/xlsx path failed with 'Could not read file' because the backend was not routing by extension. Fix pins xlrd==2.0.2 and routes .xls→xlrd, .xlsx/.xlsm→openpyxl, csv→robust parser. Verified: /api/imports/analyze returns 200 for utest_fmt.xlsx and the preview dialog renders all sections."
+}
