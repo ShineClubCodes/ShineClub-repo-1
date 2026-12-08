@@ -32,6 +32,11 @@ from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadF
 from auth import get_current_user
 from database import db, now_iso
 
+try:
+    from storage import put_object
+except ImportError:
+    put_object = None
+
 logger = logging.getLogger(__name__)
 universal_router = APIRouter(prefix="/imports", tags=["universal-imports"])
 
@@ -179,6 +184,16 @@ def _detect_signature(cols, sample, filename):
     return (phits[0], None, 0.55) if phits else ("unknown", None, 0.2)
 
 
+def _norm_awb(v):
+    """Normalize AWB: strip trailing .0 only for purely numeric values (Excel float artifact)."""
+    if v is None:
+        return None
+    s = str(v).strip().upper()
+    if s.replace(".", "").isdigit() and s.endswith(".0"):
+        return s[:-2]
+    return s or None
+
+
 async def _llm(prompt: str, system: str) -> str:
     from emergentintegrations.llm.chat import LlmChat, UserMessage
     chat = LlmChat(api_key=os.environ.get("EMERGENT_LLM_KEY", ""), session_id=str(uuid.uuid4()),
@@ -280,6 +295,7 @@ async def cross_verify(rows, provider):
                                           "source_system": 1}):
             ship_by_awb[s["awb_number"]] = s
     for i, tx in enumerate(rows):
+        tx["awb"] = _norm_awb(tx.get("awb"))
         fp = fingerprint(provider, tx["category"], tx.get("awb"), tx.get("order_ref"), tx["amount"],
                          tx.get("tx_date"), tx["direction"], tx.get("description"))
         tx_key = (f"ptx:{provider}:{tx['provider_tx_id']}" if tx.get("provider_tx_id") else
@@ -419,15 +435,20 @@ async def analyze(file: UploadFile = File(...), hint_block: str = Form(None),
     Nothing is written to the financial ledger here."""
     from blitzship_billing import detect_columns, parse_rows
     content = await file.read()
+    return await _analyze_content(content, file.filename, hint_block, hint_provider, user)
+
+
+async def _analyze_content(content: bytes, filename: str, hint_block: str, hint_provider: str, user):
+    from blitzship_billing import detect_columns, parse_rows
     try:
-        parsed = read_file(content, file.filename)
+        parsed = read_file(content, filename)
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(400, f"Could not read file: {e}")
 
     sheet = parsed["sheets"][0]
-    ident = await identify(sheet, file.filename)
+    ident = await identify(sheet, filename)
     # trust the upload tile's provider when identification is not confident (user chose the block)
     if ident["confidence"] < 0.95 and hint_provider and hint_provider != "unknown":
         provider = hint_provider
@@ -439,7 +460,7 @@ async def analyze(file: UploadFile = File(...), hint_block: str = Form(None),
         block = hint_block
         routed = bool(report_type and report_type != hint_block)
     else:
-        dest = _dest_block(provider, report_type, file.filename)
+        dest = _dest_block(provider, report_type, filename)
         routed = bool(hint_block and dest["block"] and dest["block"] != hint_block)
         block = dest["block"] or hint_block
 
@@ -447,11 +468,11 @@ async def analyze(file: UploadFile = File(...), hint_block: str = Form(None),
     mapping = remembered or (ident.get("mapping") if ident.get("source") == "ai" else None) \
         or detect_columns(sheet["columns"])
 
-    df = _sheet_frame(content, file.filename, sheet["name"], sheet["header_row"])
+    df = _sheet_frame(content, filename, sheet["name"], sheet["header_row"])
     records, unsupported = [], None
     if provider == "razorpay":
         if not report_type:
-            report_type, dest, block = "payments", _dest_block("razorpay", "payments", file.filename), "payments"
+            report_type, dest, block = "payments", _dest_block("razorpay", "payments", filename), "payments"
         rows = await _razorpay_rows(df, mapping, report_type)
         records = await _rz_verify(rows, report_type)
         unsupported = ("Razorpay reports are verified against API payments/settlements for evidence and "
@@ -479,7 +500,7 @@ async def analyze(file: UploadFile = File(...), hint_block: str = Form(None),
                                                      "conflicts": 0, "review": 0,
                                                      **_totals(records)}
     import base64 as _b64
-    session = {"_id": uuid.uuid4().hex[:16], "filename": file.filename, "created_at": now_iso(),
+    session = {"_id": uuid.uuid4().hex[:16], "filename": filename, "created_at": now_iso(),
                "provider": provider, "report_type": report_type, "block": block,
                "hint_block": hint_block, "routed": routed, "identification": ident,
                "sheet": {k: sheet[k] for k in ("name", "columns", "row_count", "fingerprint", "header_row")},
@@ -598,6 +619,45 @@ async def decide_correction(session_id: str, row: int = Body(...), approve: bool
                                             "records.$.decided_by": user.get("email"),
                                             "records.$.decided_at": now_iso()}})
     return {"ok": True, "verdict": verdict, **({"detail": info} if isinstance(info, dict) else {})}
+
+
+@universal_router.post("/analyze-batch")
+async def analyze_batch(files: list[UploadFile] = File(...), hint_provider: str = Form(None),
+                        user=Depends(get_current_user)):
+    """Analyze multiple reports in one batch — each file gets its own session + cross-file linking."""
+    sessions = []
+    for f in files:
+        content = await f.read()
+        s = await _analyze_content(content, f.filename, None, hint_provider, user)
+        sessions.append(s)
+    links = _cross_file_links(sessions)
+    return {"sessions": sessions, "batch_links": links, "count": len(sessions)}
+
+
+def _cross_file_links(sessions):
+    """Find shared identifiers (AWB, UTR, invoice_ref) across uploaded files."""
+    by_key = {}
+    for s in sessions:
+        for r in s.get("records", []):
+            for k in ("awb", "utr", "invoice_ref"):
+                v = r.get(k)
+                if v:
+                    by_key.setdefault(f"{k}:{v}", []).append({"session": s["session_id"],
+                                                              "filename": s["filename"],
+                                                              "row": r["row"],
+                                                              "amount": r.get("amount"),
+                                                              "report_type": s.get("report_type")})
+    return {k: v for k, v in by_key.items() if len({x["session"] for x in v}) > 1}
+
+
+@universal_router.post("/commit-batch")
+async def commit_batch(session_ids: list = Body(...), user=Depends(get_current_user)):
+    """Commit multiple previewed sessions in one batch."""
+    results = []
+    for sid in session_ids:
+        r = await commit(session_id=sid, mapping=None, block=None, user=user)
+        results.append({"session_id": sid, **r})
+    return {"ok": True, "results": results, "count": len(results)}
 
 
 @universal_router.get("/sessions")

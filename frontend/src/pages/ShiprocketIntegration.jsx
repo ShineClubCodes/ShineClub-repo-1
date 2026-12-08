@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { toast } from "sonner";
 import { Loader2, Truck, Link2, Unlink, RefreshCw, CheckCircle2, Search, Copy, Download, ArrowUpDown, TriangleAlert } from "lucide-react";
 import BillingUploads from "@/pages/BillingUploads";
+import { FinancialReconciliation } from "@/components/dashboard/FinancialReconciliation";
 
 const inr = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
 const LIVE = ["Pending", "Processing", "Pickup Pending", "Picked Up", "In Transit"];
@@ -148,6 +149,7 @@ export default function ShiprocketIntegration() {
 
       {connected && (
         <>
+          <FinancialReconciliation />
           <BillingUploads />
           <div className="flex flex-wrap items-center gap-1.5">
             {[["all", "All time"], ["today", "Today"], ["week", "This Week"], ["month", "This Month"], ["last_month", "Last Month"]].map(([id, l]) => <Button key={id} size="sm" variant={rng === id ? "default" : "outline"} onClick={() => setRng(id)} className={rng === id ? "bg-amber-400 text-black" : "border-white/10 text-slate-300"} data-testid={`sr-range-${id}`}>{l}</Button>)}

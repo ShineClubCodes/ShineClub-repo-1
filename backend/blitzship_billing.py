@@ -195,9 +195,11 @@ def parse_rows(df: pd.DataFrame, block: str, mapping: dict) -> list:
         if not amount:
             continue
         kind = "reversal" if cat in ("reversal", "refund") else "charge"
+        _awb = get(r, "awb")
+        _awb = (str(int(_awb)) if isinstance(_awb, (int, float)) and float(_awb).is_integer() else str(_awb).strip().upper() or None) if _awb is not None else None
         out.append({
             "category": cat, "kind": kind, "amount": round(float(amount), 2), "direction": direction,
-            "awb": (str(get(r, "awb")).strip().upper() or None) if get(r, "awb") is not None else None,
+            "awb": _awb,
             "order_ref": (str(get(r, "order_ref")).strip() or None) if get(r, "order_ref") is not None else None,
             "shopify_order_id": (str(get(r, "shopify_order_id")).strip() or None) if get(r, "shopify_order_id") is not None else None,
             "provider_tx_id": (str(get(r, "tx_id")).strip() or None) if get(r, "tx_id") is not None else None,
