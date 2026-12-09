@@ -168,15 +168,7 @@ async def _cogs_history():
         if r.get("unit_cogs") is None:
             continue
         sku = str(r["sku"])
-        hist = list(r.get("history") or [])
-        # ensure the current value is represented
-        cur = {"unit_cogs": float(r["unit_cogs"]),
-               "effective_date": r.get("effective_date") or date.today().isoformat()}
-        if not any(h.get("effective_date") == cur["effective_date"] and
-                   float(h.get("unit_cogs")) == cur["unit_cogs"] for h in hist):
-            hist.append(cur)
-        hist = [h for h in hist if h.get("unit_cogs") is not None]
-        hist.sort(key=lambda h: h.get("effective_date") or "")
+        hist = _normalized_history(r)
         if hist:
             out[sku] = hist
     return out
@@ -235,6 +227,19 @@ def _valid_date(d, label):
         raise ValueError(f"{label} must be a valid YYYY-MM-DD date")
 
 
+def _normalized_history(existing):
+    """Seed legacy single-value COGS as a period; close stale open-ended entries at next start."""
+    history = [dict(h) for h in (existing.get("history") or []) if h.get("unit_cogs") is not None]
+    if not history and existing.get("unit_cogs") is not None:
+        history = [{"unit_cogs": float(existing["unit_cogs"]), "effective_date": "2024-01-01",
+                    "end_date": None, "reason": "Existing COGS (before date-wise periods)", "set_at": now_iso()}]
+    history.sort(key=lambda h: h.get("effective_date") or "")
+    for h, nxt in zip(history, history[1:]):
+        if not h.get("end_date") or h["end_date"] >= nxt["effective_date"]:
+            h["end_date"] = (date.fromisoformat(nxt["effective_date"]) - timedelta(days=1)).isoformat()
+    return history
+
+
 async def _save_history(sku, existing, history):
     history.sort(key=lambda h: h.get("effective_date") or "")
     latest = history[-1] if history else {}
@@ -263,7 +268,7 @@ async def add_cogs_period(sku, unit_cogs, start_date, end_date=None, reason=None
     if end_date and end_date < start_date:
         raise ValueError("end_date cannot be before start_date")
     existing = await db.cogs_config.find_one({"sku": sku}) or {}
-    history = list(existing.get("history") or [])
+    history = _normalized_history(existing)
     for h in history:
         h_start = h.get("effective_date") or ""
         if not h.get("end_date") and h_start < start_date:
@@ -293,7 +298,7 @@ async def correct_cogs_period(sku, start_date, unit_cogs, reason=None, user=None
     existing = await db.cogs_config.find_one({"sku": sku})
     if not existing:
         raise ValueError("No COGS configured for this product")
-    history = list(existing.get("history") or [])
+    history = _normalized_history(existing)
     target = next((h for h in history if h.get("effective_date") == start_date), None)
     if not target:
         raise ValueError(f"No COGS period starting {start_date}")
@@ -313,7 +318,7 @@ async def get_cogs_timeline(sku):
     doc = await db.cogs_config.find_one({"sku": sku})
     if not doc:
         return {"sku": sku, "periods": [], "gaps": [], "current": None}
-    history = sorted(doc.get("history") or [], key=lambda h: h.get("effective_date") or "")
+    history = _normalized_history(doc)
     periods, gaps = [], []
     prev_end = None
     for h in history:

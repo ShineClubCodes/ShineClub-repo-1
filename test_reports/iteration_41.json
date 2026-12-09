@@ -1,0 +1,52 @@
+{
+  "summary": "Tested backend and UI for iteration 41: Shiprocket reconciliation removed, manual VAS/NDR input added, AI importer kept, and date-wise COGS periods. All 10 backend tests in the new pytest file pass. They cover: /api/audit/* now 404; /api/imports/analyze still there (422 without a file); /api/recon/summary 200; expenses CSV import 200; manual_vas_ndr rejects negative and non-number values and saves correctly; COGS period add, auto-close, overlap rejection, invalid-date and end-before-start rejection, gap detection, historical correction with history, and delete. UI checks: login works and Dashboard, Expenses, Products, Financials and Shiprocket pages load without page errors. The Shiprocket page has no 'Shiprocket Bills' or 'Financial Reconciliation' sections. ManualVasNdr works end to end (Save is disabled for -5, the confirm dialog Cancel and OK both work, the shown value updates). The Products COGS Timeline dialog opens, Add is disabled when the form is empty, and an overlapping period is rejected with an error toast and nothing saved. The Blitzship upload opens UniversalImportDialog, which runs AI analysis and shows stats; Cancel closes it. Main findings: (1) the manual VAS/NDR amount is added in full to EVERY date range, not just all-time, and it breaks trace verification; (2) the COGS period logic mishandles older (legacy) COGS records, and this affects real products 1500 and 48509743825137; (3) the VAS/NDR amount is white text on a white card, so it can't be seen.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "profit_engine.compute_profit (GET /api/profit/report)", "issue": "manual_vas_ndr is added to other_shiprocket for ANY start/end range, not just all-time. Reproduced: with VAS=1000, March 2026 (zero sales) shows other_shiprocket=1000 and net_profit=-1000, and every month gets the full all-time amount, so it is counted many times across periods. Fix: only add it when the range covers all-time (start <= earliest data and end >= today), or spread it across periods; otherwise show it as an all-time-only line.", "priority": "HIGH"},
+      {"endpoint": "cogs_engine.add_cogs_period / get_cogs_timeline (legacy docs with empty history)", "issue": "Real SKUs 1500 (Twisted Loop, 1873 units) and 48509743825137 have unit_cogs=185 but history=[]. The timeline shows 'No COGS periods defined yet.' even though COGS is set. Adding a period drops the existing ₹185 entirely: only the new period stays in history, and cogs_config.unit_cogs is overwritten. After a recalc, older orders fall back to hist[0], the new cost. Reproduced with TEST_LEGACY_EMPTY_41. Fix: when history is empty but unit_cogs exists, create {unit_cogs, effective_date} as the first period in add, correct and timeline (or migrate once).", "priority": "HIGH"},
+      {"endpoint": "cogs_engine.add_cogs_period (multiple open-ended versions)", "issue": "History written by set_cogs (POST /api/finance/cogs, still used by the Products inline input and the Edit dialog) has no end_date. When a new period is added, EVERY earlier open entry is closed to the same day, which creates overlapping periods. Reproduced: 2026-01-01..2026-04-30 @100 and 2026-03-01..2026-04-30 @150. _pick_version then picks the first match, so March and April orders get ₹100 instead of ₹150. The overlap check also misses overlaps that already exist. Fix: close each open entry at (next entry's start - 1) and only the latest open one at (new start - 1). Also make set_cogs use the same period model, or route the inline and Edit COGS saves through /cogs/period.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/finance/cogs/period (bounded period inside an ongoing one)", "issue": "Adding 2026-07-01..2026-07-31 while a period is ongoing closes the ongoing period to 06-30 and leaves nothing after 07-31. No gap is reported, 'current' becomes the closed July period, and later orders would fall through to the July cost in _pick_version. Either split or reopen the ongoing period after end_date, or reject the request, or report a trailing gap."},
+      {"endpoint": "GET /api/profit/report verification", "issue": "With manual_vas_ndr > 0, the other_shiprocket_charges trace_sum does not match the amount (verification.all_traced=false) because the trace rows only include passbook rows. Add a synthetic manual_vas_ndr trace row."},
+      {"endpoint": "DELETE /api/finance/cogs/{sku}", "issue": "Deletes cogs_config but leaves order_line_cogs snapshots for that SKU, so COGS still applies after the config is deleted."},
+      {"endpoint": "POST /api/imports/analyze (Blitzship shipping_charges)", "issue": "The ISO date '2026-11-01' in the CSV was shown as 2026-01-11 in the record preview, so the date is being read day-first even for ISO YYYY-MM-DD."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ManualVasNdr", "issue": "The current amount is rgb(255,255,255) text on an rgb(255,255,255) card in the light theme, so the saved value can't be seen (text-white, and bg-[#141821] is overridden to white).", "selector": "[data-testid='manual-vas-ndr-current']", "priority": "HIGH"},
+      {"component": "Products table", "issue": "While /finance/products is loading (several seconds) the table shows 'No products — run Discover Products or a full Sync' and the summary shows dashes, instead of a loading state.", "selector": "[data-testid='products-table']", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Products: three ways to set COGS", "issue": "The inline COGS input and the Edit dialog still call POST /finance/cogs (set_cogs, open-ended versions with no auto-close). Mixing these with the Timeline (/cogs/period) causes the overlapping-period bug above.", "affected_selectors": ["product-cogs-input-*", "product-edit-save", "timeline-add-period"]}
+    ],
+    "design_issues": [
+      {"screen": "Shiprocket > VAS/NDR card", "issues": ["Amount text has no contrast (white on white)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter41_cogs_timeline_vas.py", "/app/test_reports/pytest/pytest_iter41.xml"],
+  "action_items": [
+    "Limit manual_vas_ndr to all-time ranges in compute_profit (or spread it across periods) and add a trace row for it",
+    "Handle legacy cogs_config docs whose history is empty (SKUs 1500, 48509743825137): make unit_cogs/effective_date the first period in the timeline, add and correct",
+    "Fix auto-close in add_cogs_period: close each open entry at the next entry's start - 1, and detect overlaps that already exist",
+    "Unify the Products inline COGS input and Edit dialog with the period model (/cogs/period)",
+    "Handle a bounded period inserted inside an ongoing one (reopen or split the ongoing period after end_date, or reject)",
+    "Fix ManualVasNdr text colour so it is visible in the light theme",
+    "DELETE /cogs/{sku} should also remove that SKU's order_line_cogs snapshots",
+    "Importer: don't read ISO YYYY-MM-DD dates day-first"
+  ],
+  "critical_code_review_comments": [
+    "profit_engine.py is about 1051 lines and finance.py about 816 lines; both should be split",
+    "_pick_version breaks on the first period that covers the date, so overlapping history silently picks the earlier one",
+    "apply_cogs date window compares raw order_date strings with timezone suffixes against date_to+'T23:59:59', so orders late on the end date (e.g. 23:59:59.5+05:30) can be left out",
+    "correct_cogs_period identifies the period by start_date only, so two periods with the same start (possible through set_cogs) would be ambiguous"
+  ],
+  "updated_files": ["/app/backend/tests/test_iter41_cogs_timeline_vas.py"],
+  "success_rate": {"backend": "100% of the 10 new tests pass; 3 high-priority logic bugs found in additional checks", "frontend": "about 85% (all flows work; VAS amount can't be seen; the COGS timeline write flows were checked via the backend only)"},
+  "seed_data_creation": "None left behind. Created and deleted: TEST_SKU_* (pytest), TEST_LEGACY_EMPTY_41, TEST_LEGACY_MULTI_41, TEST_UI_SKU_41 (cogs_config; no snapshots, verified 0). Expense 'TEST_iter41 expense' (id 6b19405c95c164affa0741ae) deleted. manual_vas_ndr reset to 0 (verified). The Blitzship analyze preview was cancelled and nothing committed; the analyze step may have saved a column-mapping memory for blitzship shipping_charges. Real products 500 and 1500 were only opened read-only, plus one overlap attempt that was rejected; data was checked and is unchanged.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run pytest with -n 0 (pytest.ini adds xdist). Products page /finance/products takes several seconds. Mocking it with Playwright page.route + fulfill made the table render empty, so the UI write flows on the COGS timeline (auto-close, gaps, correction via window.confirm) were not checked in the browser, only via the API. Real COGS state: 1500 and 48509743825137 = 185 with empty history; 500 = 123 since 2026-08-19 (open); 48395760664817 = 58 since 2026-08-18 (open). Do not add periods to real SKUs.",
+  "rca of the issue": "VAS: compute_profit adds fs.manual_vas_ndr with no check on the date range. COGS: add_cogs_period only works on cogs_config.history and assumes at most one open period. Older set_cogs docs either have no history (only unit_cogs) or several open-ended entries."
+}

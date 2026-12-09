@@ -395,7 +395,8 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
     other_sr = _r(sum(other_by.values())) if other_avail else None
     # manual all-time VAS/NDR entry (flows into Profit Engine exactly once)
     manual_vas = float(fs.get("manual_vas_ndr") or 0)
-    if manual_vas:
+    vas_all_time = st <= "2024-01-01" and e >= date.today().isoformat()
+    if manual_vas and vas_all_time:
         other_sr = _r((other_sr or 0) + manual_vas)
         other_avail = True
         other_by["manual_vas_ndr"] = _r(manual_vas)

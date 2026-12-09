@@ -529,3 +529,10 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Tests: tests/test_universal_import.py 19/19 (deterministic+AI identification, wrong-block auto-route, preview verdicts, commit→ledger counted once, P&L unchanged, re-upload dedup, correction requires approval, mapping remembered, layout-varied xlsx, razorpay evidence-only, ambiguous→review excluded). test_unified_imports.py 15/15 + test_blitzship_imports.py 15/15 re-passed after generalization. Frontend e2e: Shiprocket Passbook commit 200 + Blitzship Shipping Charges commit 200 (after fixing useRef import + backend routing for Blitzship hint_block).
 - Excel .xls compatibility fix (2026-12-08): pinned `xlrd==2.0.2` in requirements.txt; routed .xls→xlrd, .xlsx/.xlsm→openpyxl, csv→robust parser in universal_import.py, shiprocket_billing.py, blitzship_billing.py, expenses.py. Fixed real-world OLE2 FAT-chain quirk ('Workbook corruption: seen[2] == 4') via xlrd's `ignore_workbook_corruption=True` fallback so genuine Shiprocket COD Remittance .xls exports parse. Verified end-to-end with the actual uploaded file (analyze 200, preview renders, no commit). 23/23 universal tests pass.
 - NOT DEPLOYED. Everything staged in preview only.
+
+## 2026-12-09 — Reconciliation removal + VAS/NDR + Date-wise COGS
+- Removed Shiprocket reconciliation (document_audit.py, reconciliation_engine.py, Bills/Financial Reconciliation UI). Kept AI importer (universal_import.py, storage.py, UniversalImportDialog restored) for Blitzship & Expenses.
+- Manual VAS/NDR card on Shiprocket page (ManualVasNdr.jsx) -> GET/POST /api/profit/settings; counted only in all-time Profit range.
+- Date-wise COGS: POST/PUT /api/finance/cogs/period, timeline with corrections, auto-close, overlap reject, gap detection; legacy COGS normalized as a period from 2024-01-01.
+### Backlog
+- VAS/NDR amount white-on-white in light theme; Products loading state; bounded period inside ongoing leaves no cost after it; inline/Edit COGS still use legacy POST /finance/cogs; VAS row in profit trace.
