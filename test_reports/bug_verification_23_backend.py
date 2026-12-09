@@ -5,7 +5,7 @@ from math import isclose
 import requests
 
 
-API = os.environ.get("API_BASE", "https://sync-orchestrator-4.preview.emergentagent.com").rstrip("/")
+API = os.environ.get("API_BASE", "https://bi-dashboard-44--353jhr33.preview.emergentagent.com").rstrip("/")
 EMAIL = "shop.shineclub@gmail.com"
 PASSWORD = "ShineClub@2026"
 

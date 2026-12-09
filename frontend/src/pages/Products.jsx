@@ -20,6 +20,45 @@ function CogsBadge({ status }) {
     : <Badge variant="outline" className="bg-amber-500/15 text-amber-300 border-amber-500/25 text-[10px]" data-testid="cogs-status-missing"><TriangleAlert className="h-3 w-3 mr-1" />COGS Missing</Badge>;
 }
 
+function PeriodRow({ sku, p, i }) {
+  const qc = useQueryClient();
+  const [edit, setEdit] = useState(false);
+  const [val, setVal] = useState(String(p.unit_cogs ?? ""));
+  const [reason, setReason] = useState("");
+  const fix = useMutation({
+    mutationFn: async () => (await api.put("/finance/cogs/period", { sku, start_date: p.start, unit_cogs: parseFloat(val), reason: reason || undefined })).data,
+    onSuccess: (d) => { toast.success(`Corrected — ${d.recosted?.snapshots_updated ?? 0} order line(s) in this period re-costed`); setEdit(false); qc.invalidateQueries(); },
+    onError: (e) => toast.error(e.response?.data?.detail || "Correction failed"),
+  });
+  return (
+    <div className="text-xs bg-[#0f1219] rounded-lg px-3 py-2 border-l-2 border-amber-400" data-testid={`timeline-period-${i}`}>
+      <div className="flex items-center gap-3">
+        <div className="flex-1">
+          <p className="text-slate-200 font-medium" data-testid={`timeline-period-cogs-${i}`}>₹{p.unit_cogs} <span className="text-slate-500">/ unit</span></p>
+          <p className="text-slate-500 text-[11px]">{p.start} → {p.end || "ongoing"}</p>
+          {p.reason && <p className="text-slate-600 text-[10px]">{p.reason}</p>}
+        </div>
+        {!edit && <Button size="sm" variant="ghost" className="h-7 text-slate-400" onClick={() => setEdit(true)} data-testid={`timeline-correct-btn-${i}`}><Pencil className="h-3 w-3 mr-1" />Correct</Button>}
+      </div>
+      {edit && (
+        <div className="flex flex-wrap items-center gap-2 mt-2">
+          <Input type="number" min="0" value={val} onChange={(e) => setVal(e.target.value)} className="h-7 w-24 bg-[#141821] border-white/10 text-xs" data-testid={`timeline-correct-input-${i}`} />
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason for correction" className="h-7 flex-1 min-w-[140px] bg-[#141821] border-white/10 text-xs" data-testid={`timeline-correct-reason-${i}`} />
+          <Button size="sm" className="h-7 bg-amber-400 text-black hover:bg-amber-300" disabled={fix.isPending || val === "" || Number(val) < 0}
+            onClick={() => window.confirm(`Change this period's COGS from ₹${p.unit_cogs} to ₹${val}? Only orders dated ${p.start} → ${p.end} are re-costed.`) && fix.mutate()} data-testid={`timeline-correct-save-${i}`}>
+            {fix.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "Save"}</Button>
+          <Button size="sm" variant="ghost" className="h-7 text-slate-400" onClick={() => setEdit(false)} data-testid={`timeline-correct-cancel-${i}`}>Cancel</Button>
+        </div>
+      )}
+      {p.corrections?.length > 0 && (
+        <div className="mt-1.5 space-y-0.5" data-testid={`timeline-corrections-${i}`}>
+          {p.corrections.map((c, j) => <p key={j} className="text-[10px] text-slate-500">Corrected ₹{c.from} → ₹{c.to} on {(c.at || "").slice(0, 10)}{c.reason ? ` — ${c.reason}` : ""}</p>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CogsTimeline({ sku, onClose }) {
   const qc = useQueryClient();
   const { data: t, isLoading } = useQuery({
@@ -27,49 +66,39 @@ function CogsTimeline({ sku, onClose }) {
     queryFn: async () => (await api.get(`/finance/cogs/timeline/${encodeURIComponent(sku)}`)).data,
     enabled: !!sku,
   });
+  const [newPeriod, setNewPeriod] = useState({ unit_cogs: "", start_date: "", end_date: "", reason: "" });
   const add = useMutation({
     mutationFn: async (p) => (await api.post("/finance/cogs/period", p)).data,
-    onSuccess: () => { toast.success("COGS period added"); qc.invalidateQueries({ queryKey: ["cogs-timeline", sku] }); },
+    onSuccess: () => { toast.success("COGS period added"); setNewPeriod({ unit_cogs: "", start_date: "", end_date: "", reason: "" }); qc.invalidateQueries(); },
     onError: (e) => toast.error(e.response?.data?.detail || "Failed to add period"),
   });
-  const [newPeriod, setNewPeriod] = useState({ unit_cogs: "", start_date: "", end_date: "", reason: "" });
   if (isLoading) return <div className="flex items-center gap-2 text-slate-400 py-4"><Loader2 className="h-4 w-4 animate-spin" />Loading timeline…</div>;
   const periods = t?.periods || [];
   const gaps = t?.gaps || [];
+  const set = (k) => (e) => setNewPeriod((p) => ({ ...p, [k]: e.target.value }));
   return (
     <div className="space-y-4" data-testid="cogs-timeline">
       {periods.length > 0 ? (
-        <div className="space-y-2">
-          {periods.map((p, i) => (
-            <div key={i} className="flex items-center gap-3 text-xs bg-[#0f1219] rounded-lg px-3 py-2 border-l-2 border-amber-400" data-testid={`timeline-period-${i}`}>
-              <div className="flex-1">
-                <p className="text-slate-200 font-medium">₹{p.unit_cogs} <span className="text-slate-500">/ unit</span></p>
-                <p className="text-slate-500 text-[11px]">{p.start} → {p.end || "ongoing"}</p>
-                {p.reason && <p className="text-slate-600 text-[10px]">{p.reason}</p>}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : <p className="text-sm text-slate-500">No COGS periods defined yet.</p>}
+        <div className="space-y-2">{periods.map((p, i) => <PeriodRow key={`${p.start}-${i}`} sku={sku} p={p} i={i} />)}</div>
+      ) : <p className="text-sm text-slate-500" data-testid="timeline-empty">No COGS periods defined yet.</p>}
       {gaps.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3" data-testid="timeline-gaps">
           <p className="text-xs font-medium text-amber-400 mb-1">COGS Gaps Detected</p>
-          {gaps.map((g, i) => (
-            <p key={i} className="text-[11px] text-amber-300">{g.from} → {g.to}: {g.note}</p>
-          ))}
+          {gaps.map((g, i) => <p key={i} className="text-[11px] text-amber-300">{g.from} → {g.to}: {g.note}</p>)}
         </div>
       )}
       <div className="border-t border-white/10 pt-3 space-y-2">
         <p className="text-xs font-medium text-slate-300">Add New COGS Period</p>
+        <p className="text-[11px] text-slate-500">A new start date automatically closes the current ongoing period the day before. Orders outside the new period keep their existing cost.</p>
         <div className="grid grid-cols-2 gap-2">
-          <div><p className="text-[11px] text-slate-500 mb-1">Unit COGS (₹)</p><Input type="number" value={newPeriod.unit_cogs} onChange={(e) => setNewPeriod((p) => ({ ...p, unit_cogs: e.target.value }))} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-cogs" /></div>
-          <div><p className="text-[11px] text-slate-500 mb-1">Start Date</p><Input type="date" value={newPeriod.start_date} onChange={(e) => setNewPeriod((p) => ({ ...p, start_date: e.target.value }))} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-start" /></div>
-          <div><p className="text-[11px] text-slate-500 mb-1">End Date (optional)</p><Input type="date" value={newPeriod.end_date} onChange={(e) => setNewPeriod((p) => ({ ...p, end_date: e.target.value }))} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-end" /></div>
-          <div><p className="text-[11px] text-slate-500 mb-1">Reason</p><Input value={newPeriod.reason} onChange={(e) => setNewPeriod((p) => ({ ...p, reason: e.target.value }))} placeholder="e.g. Supplier price change" className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-reason" /></div>
+          <div><p className="text-[11px] text-slate-500 mb-1">Unit COGS (₹)</p><Input type="number" min="0" value={newPeriod.unit_cogs} onChange={set("unit_cogs")} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-cogs" /></div>
+          <div><p className="text-[11px] text-slate-500 mb-1">Start Date</p><Input type="date" value={newPeriod.start_date} onChange={set("start_date")} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-start" /></div>
+          <div><p className="text-[11px] text-slate-500 mb-1">End Date (optional)</p><Input type="date" value={newPeriod.end_date} onChange={set("end_date")} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-end" /></div>
+          <div><p className="text-[11px] text-slate-500 mb-1">Reason</p><Input value={newPeriod.reason} onChange={set("reason")} placeholder="e.g. Supplier price change" className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-reason" /></div>
         </div>
         <div className="flex justify-end gap-2">
-          <Button variant="outline" size="sm" onClick={onClose} className="border-white/10">Close</Button>
-          <Button size="sm" onClick={() => add.mutate({ sku, ...newPeriod, unit_cogs: parseFloat(newPeriod.unit_cogs) })} disabled={add.isPending || !newPeriod.unit_cogs || !newPeriod.start_date} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="timeline-add-period">
+          <Button variant="outline" size="sm" onClick={onClose} className="border-white/10" data-testid="timeline-close">Close</Button>
+          <Button size="sm" onClick={() => add.mutate({ sku, ...newPeriod, end_date: newPeriod.end_date || undefined, unit_cogs: parseFloat(newPeriod.unit_cogs) })} disabled={add.isPending || !newPeriod.unit_cogs || Number(newPeriod.unit_cogs) < 0 || !newPeriod.start_date} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="timeline-add-period">
             {add.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : null} Add Period</Button>
         </div>
       </div>
@@ -271,14 +300,6 @@ export default function Products() {
           </TableBody>
         </Table></div>
       </Card>
-
-      {/* COGS Timeline dialog */}
-      <Dialog open={!!timeline} onOpenChange={(o) => !o && setTimeline(null)}>
-        <DialogContent className="bg-[#141821] border-white/10 text-slate-100 max-w-2xl">
-          <DialogHeader><DialogTitle className="flex items-center gap-2"><History className="h-4 w-4" /> COGS Timeline — {timeline?.name}</DialogTitle></DialogHeader>
-          <CogsTimeline sku={timeline?.sku} onClose={() => setTimeline(null)} />
-        </DialogContent>
-      </Dialog>
 
       {/* Edit COGS dialog */}
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>

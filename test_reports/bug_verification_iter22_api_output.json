@@ -1,5 +1,5 @@
 {
-  "api_base": "https://sync-orchestrator-4.preview.emergentagent.com/api",
+  "api_base": "https://bi-dashboard-44--353jhr33.preview.emergentagent.com/api",
   "failures": [
     {
       "check": "dashboard still has legacy total_orders in API",

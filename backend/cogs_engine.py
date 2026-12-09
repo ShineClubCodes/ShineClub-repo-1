@@ -20,7 +20,7 @@ Rules (hard):
     (no double counting across multiple shipments of one order).
 """
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from database import db, now_iso
 
@@ -184,7 +184,7 @@ async def _cogs_history():
 
 def _pick_version(hist, dt):
     """Latest version whose period covers dt. Respects end_date; never leaves uncosted."""
-    dt = dt or date.today().isoformat()
+    dt = (dt or date.today().isoformat())[:10]
     chosen = None
     for h in hist:
         start = h.get("effective_date") or ""
@@ -228,27 +228,84 @@ async def set_cogs(sku, unit_cogs, product_name=None, effective_date=None):
             "history": history, "backfill": applied}
 
 
+def _valid_date(d, label):
+    try:
+        return date.fromisoformat(str(d)).isoformat()
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a valid YYYY-MM-DD date")
+
+
+async def _save_history(sku, existing, history):
+    history.sort(key=lambda h: h.get("effective_date") or "")
+    latest = history[-1] if history else {}
+    doc = {"sku": sku, "product_name": existing.get("product_name"), "history": history,
+           "unit_cogs": latest.get("unit_cogs", existing.get("unit_cogs")),
+           "effective_date": latest.get("effective_date", existing.get("effective_date")),
+           "updated_at": now_iso()}
+    await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
+    return history
+
+
 async def add_cogs_period(sku, unit_cogs, start_date, end_date=None, reason=None, user=None):
-    """Add a new COGS period for a product. Prevents overlaps; warns about gaps."""
+    """Add a COGS period. Auto-closes an earlier open-ended period; rejects real overlaps.
+    Only order lines dated inside the new period are re-costed; all other snapshots stay."""
     sku = str(sku or "").strip()
     if not sku:
         raise ValueError("sku required")
+    try:
+        uc = float(unit_cogs)
+    except (TypeError, ValueError):
+        raise ValueError("unit_cogs must be a number")
+    if uc < 0:
+        raise ValueError("unit_cogs cannot be negative")
+    start_date = _valid_date(start_date, "start_date")
+    end_date = _valid_date(end_date, "end_date") if end_date else None
+    if end_date and end_date < start_date:
+        raise ValueError("end_date cannot be before start_date")
     existing = await db.cogs_config.find_one({"sku": sku}) or {}
     history = list(existing.get("history") or [])
-    # check for overlap
+    for h in history:
+        h_start = h.get("effective_date") or ""
+        if not h.get("end_date") and h_start < start_date:
+            h["end_date"] = (date.fromisoformat(start_date) - timedelta(days=1)).isoformat()
     for h in history:
         h_end = h.get("end_date") or "9999-12-31"
-        if start_date <= h_end and (not end_date or end_date >= h.get("effective_date")):
-            raise ValueError(f"Period overlaps with existing period {h.get('effective_date')} to {h_end}")
-    history.append({
-        "unit_cogs": float(unit_cogs), "effective_date": start_date, "end_date": end_date,
-        "reason": reason, "set_at": now_iso(), "set_by": user,
-    })
-    history.sort(key=lambda h: h.get("effective_date") or "")
-    doc = {"sku": sku, "product_name": existing.get("product_name"),
-           "unit_cogs": existing.get("unit_cogs"), "history": history, "updated_at": now_iso()}
-    await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
-    return {"sku": sku, "history": history, "added": {"start": start_date, "end": end_date, "unit_cogs": unit_cogs}}
+        if start_date <= h_end and (end_date or "9999-12-31") >= (h.get("effective_date") or ""):
+            raise ValueError(f"Period overlaps with existing period {h.get('effective_date')} to {h.get('end_date') or 'ongoing'}")
+    history.append({"unit_cogs": uc, "effective_date": start_date, "end_date": end_date,
+                    "reason": reason, "set_at": now_iso(), "set_by": user})
+    history = await _save_history(sku, existing, history)
+    applied = await apply_cogs(only_missing=False, recalc=True, skus={sku},
+                               date_from=start_date, date_to=end_date)
+    return {"sku": sku, "history": history, "added": {"start": start_date, "end": end_date, "unit_cogs": uc},
+            "recosted": applied}
+
+
+async def correct_cogs_period(sku, start_date, unit_cogs, reason=None, user=None):
+    """Correct the cost of an existing period. Re-costs only the lines inside that period."""
+    sku = str(sku or "").strip()
+    try:
+        uc = float(unit_cogs)
+    except (TypeError, ValueError):
+        raise ValueError("unit_cogs must be a number")
+    if uc < 0:
+        raise ValueError("unit_cogs cannot be negative")
+    existing = await db.cogs_config.find_one({"sku": sku})
+    if not existing:
+        raise ValueError("No COGS configured for this product")
+    history = list(existing.get("history") or [])
+    target = next((h for h in history if h.get("effective_date") == start_date), None)
+    if not target:
+        raise ValueError(f"No COGS period starting {start_date}")
+    target.setdefault("corrections", []).append(
+        {"from": target.get("unit_cogs"), "to": uc, "reason": reason, "at": now_iso(), "by": user})
+    target["unit_cogs"] = uc
+    if reason:
+        target["reason"] = reason
+    history = await _save_history(sku, existing, history)
+    applied = await apply_cogs(only_missing=False, recalc=True, skus={sku},
+                               date_from=start_date, date_to=target.get("end_date"))
+    return {"sku": sku, "history": history, "recosted": applied}
 
 
 async def get_cogs_timeline(sku):
@@ -262,10 +319,14 @@ async def get_cogs_timeline(sku):
     for h in history:
         start = h.get("effective_date")
         end = h.get("end_date")
-        if prev_end and start > prev_end:
-            gaps.append({"from": prev_end, "to": start, "note": "No COGS defined for this period"})
+        if prev_end and prev_end != "ongoing":
+            nxt = (date.fromisoformat(prev_end) + timedelta(days=1)).isoformat()
+            if start > nxt:
+                gaps.append({"from": nxt, "to": (date.fromisoformat(start) - timedelta(days=1)).isoformat(),
+                             "note": "No COGS defined for this period"})
         periods.append({"start": start, "end": end or "ongoing", "unit_cogs": h.get("unit_cogs"),
-                        "reason": h.get("reason"), "set_at": h.get("set_at")})
+                        "reason": h.get("reason"), "set_at": h.get("set_at"),
+                        "corrections": h.get("corrections") or []})
         prev_end = end
     return {"sku": sku, "periods": periods, "gaps": gaps,
             "current": periods[-1] if periods else None}
@@ -274,7 +335,8 @@ async def get_cogs_timeline(sku):
 # --------------------------------------------------------------------------- #
 # Snapshotting — the stable per-order-line applied COGS
 # --------------------------------------------------------------------------- #
-async def apply_cogs(only_missing=True, recalc=False, skus=None, shipment_ids=None):
+async def apply_cogs(only_missing=True, recalc=False, skus=None, shipment_ids=None,
+                     date_from=None, date_to=None):
     """Create/refresh order-line COGS snapshots. Idempotent.
       only_missing=True  → only snapshot lines that have NO snapshot (stable history preserved)
       recalc=True        → rebuild ALL snapshots from current effective-dated versions
@@ -294,6 +356,10 @@ async def apply_cogs(only_missing=True, recalc=False, skus=None, shipment_ids=No
         if ops_ids is not None and sid not in ops_ids:
             continue
         dt = sh["order_date"] or sh["shipment_date"]
+        if date_from and (dt or "") < date_from:
+            continue
+        if date_to and (dt or "") > date_to + "T23:59:59":
+            continue
         for idx, ln in enumerate(sh["lines"]):
             sku = ln["sku"] or ((str(ln["product_id"]) if ln["product_id"] else None)
                                 or (_norm_name(ln["name"]) or None))

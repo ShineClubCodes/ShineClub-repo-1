@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 import requests
 
 
-BASE = os.environ.get("API_BASE", "https://sync-orchestrator-4.preview.emergentagent.com/api").rstrip("/")
+BASE = os.environ.get("API_BASE", "https://bi-dashboard-44--353jhr33.preview.emergentagent.com/api").rstrip("/")
 EMAIL = os.environ.get("TEST_EMAIL", "shop.shineclub@gmail.com")
 PASSWORD = os.environ.get("TEST_PASSWORD", "ShineClub@2026")
 START = "2024-01-01"

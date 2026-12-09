@@ -140,6 +140,18 @@ async def add_cogs_period(payload: dict = Body(...), user=Depends(get_current_us
     return res
 
 
+@finance_router.put("/cogs/period")
+async def correct_cogs_period(payload: dict = Body(...), user=Depends(get_current_user)):
+    try:
+        res = await cogs_engine.correct_cogs_period(
+            payload.get("sku"), payload.get("start_date"), payload.get("unit_cogs"),
+            reason=payload.get("reason"), user=user.get("email"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.reconciliation_cache.delete_many({})
+    return res
+
+
 @finance_router.get("/cogs/timeline/{sku}")
 async def cogs_timeline(sku: str, user=Depends(get_current_user)):
     """Full COGS history for a product with gap detection."""

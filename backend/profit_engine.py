@@ -393,6 +393,12 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             recon_pb[r["category"]] += net
     other_avail = pb["uploads"] > 0
     other_sr = _r(sum(other_by.values())) if other_avail else None
+    # manual all-time VAS/NDR entry (flows into Profit Engine exactly once)
+    manual_vas = float(fs.get("manual_vas_ndr") or 0)
+    if manual_vas:
+        other_sr = _r((other_sr or 0) + manual_vas)
+        other_avail = True
+        other_by["manual_vas_ndr"] = _r(manual_vas)
 
     # Razorpay — gateway fee (Razorpay 'fee' INCLUDES its GST 'tax'; counted once)
     rz_cfg = await db.razorpay_config.find_one({"_id": "singleton"}) or {}
@@ -801,14 +807,34 @@ async def lifecycle_progress(user=Depends(get_current_user)):
     return dict(_lc_progress) or {"running": False}
 
 
+@profit_router.get("/settings")
+async def get_settings(user=Depends(get_current_user)):
+    fs = await db.financial_settings.find_one({"_id": "singleton"}) or {}
+    return {"manual_vas_ndr": float(fs.get("manual_vas_ndr") or 0), "gst_mode": fs.get("gst_mode", "ignore"),
+            "manual_vas_ndr_updated_at": fs.get("manual_vas_ndr_updated_at")}
+
+
 @profit_router.post("/settings")
 async def settings(payload: dict, user=Depends(get_current_user)):
     mode = payload.get("gst_mode")
-    if mode not in ("ignore", "include"):
-        raise HTTPException(status_code=400, detail="gst_mode must be 'ignore' or 'include'")
-    await db.financial_settings.update_one({"_id": "singleton"}, {"$set": {"gst_mode": mode}}, upsert=True)
+    manual_vas = payload.get("manual_vas_ndr")
+    updates = {}
+    if mode in ("ignore", "include"):
+        updates["gst_mode"] = mode
+    if manual_vas is not None:
+        try:
+            manual_vas = float(manual_vas)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="manual_vas_ndr must be a number")
+        if manual_vas < 0:
+            raise HTTPException(status_code=400, detail="manual_vas_ndr cannot be negative")
+        updates["manual_vas_ndr"] = manual_vas
+        updates["manual_vas_ndr_updated_at"] = now_iso()
+    if not updates:
+        raise HTTPException(status_code=400, detail="provide gst_mode or manual_vas_ndr")
+    await db.financial_settings.update_one({"_id": "singleton"}, {"$set": updates}, upsert=True)
     await db.reconciliation_cache.delete_many({"_id": {"$regex": "^pe\\|"}})
-    return {"ok": True, "gst_mode": mode}
+    return {"ok": True, **updates}
 
 
 # --------------------------------------------------------------------------- #

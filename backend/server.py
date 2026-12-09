@@ -33,8 +33,6 @@ from shiprocket_billing import billing_router
 from money_engine import money_router
 from razorpay_integration import razorpay_router
 from universal_import import universal_router
-from reconciliation_engine import recon_router
-from document_audit import audit_router
 
 app = FastAPI(title="ShineClub BI API")
 api_router = APIRouter(prefix="/api")
@@ -92,8 +90,6 @@ api_router.include_router(profit_router)
 api_router.include_router(cockpit_router)
 api_router.include_router(cod_router)
 api_router.include_router(universal_router)
-api_router.include_router(recon_router)
-api_router.include_router(audit_router)
 api_router.include_router(webhook_router)
 from blitzship_integration import blitzship_router, blitzship_hook_router
 api_router.include_router(blitzship_router)

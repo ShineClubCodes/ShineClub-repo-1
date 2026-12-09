@@ -1,5 +1,5 @@
 {
-  "base": "https://sync-orchestrator-4.preview.emergentagent.com/api",
+  "base": "https://bi-dashboard-44--353jhr33.preview.emergentagent.com/api",
   "checks": [
     {
       "detail": "{\"email\":\"shop.shineclub@gmail.com\",\"name\":\"ShineClub Owner\",\"role\":\"admin\",\"created_at\":\"2026-08-18T10:05:54.008636+00:00\",\"id\":\"6a842e8232b02de2a0d8ec95\"}",
