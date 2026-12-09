@@ -10,6 +10,7 @@ those panel exports (CSV/XLSX); we parse, store and feed them into the pipeline:
 Idempotent: re-uploading the same (type, filename) REPLACES that upload; different files of a
 type accumulate. Nothing here estimates or fabricates.
 """
+import re
 import io
 import logging
 
@@ -103,7 +104,7 @@ def _iso_date(v):
     if v is None or (isinstance(v, float) and pd.isna(v)):
         return None
     try:
-        return pd.to_datetime(v, dayfirst=True).date().isoformat()
+        return pd.to_datetime(v, dayfirst=not re.match(r"^\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}", str(v))).date().isoformat()
     except Exception:
         return str(v)[:10]
 

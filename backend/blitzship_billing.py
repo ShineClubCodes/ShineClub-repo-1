@@ -100,7 +100,7 @@ def _iso(v):
     if v is None or str(v).strip() in ("", "nan", "NaT"):
         return None
     try:
-        d = pd.to_datetime(v, dayfirst=True, errors="coerce")
+        d = pd.to_datetime(v, dayfirst=not re.match(r"^\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}", str(v)), errors="coerce")
         return None if pd.isna(d) else d.date().isoformat()
     except Exception:
         return None

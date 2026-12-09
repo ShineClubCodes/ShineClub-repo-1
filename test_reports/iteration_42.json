@@ -1,0 +1,43 @@
+{
+  "summary": "Tested the unified date-effective COGS pipeline (preview -> approve -> apply) on the backend and in the UI. Backend: the existing test_cogs_unified.py passes 5/5. The new HTTP regression test_cogs_unified_api_iter42.py passes 12/12 after I fixed one assertion in my own test (the trace verification lives under 'summary'). It covers: legacy direct save returns 400; rename-only save; preview validation 400s; previews of set_current/add/correct/recalc on real SKU 500 write nothing (cogs_config and order_line_cogs are byte-identical before and after); the full apply flow on a throwaway TEST_ SKU (add, double-apply 409, unknown preview 404, same-start overlap 400, correct, stale preview 409, gap detection, corrections trail, audit with 3 entries, delete allowed); delete refused on a real SKU; the timeline gap before the first period; VAS/NDR all-time included / monthly excluded / trace row with traced=true; money summary 60798.41. Frontend: every COGS entry point opens the same cogs-change-dialog and shows a full preview. Checked: Products quick box, Edit dialog 'Preview cost change', Timeline add period / Correct (start date locked) / Review snapshots, Products 'Recalculate Historical COGS', and the Financials Settings COGS card. Back and Cancel work. No /cogs/apply request was sent from the UI. Products loading row shows while fetching, with no false 'No products'. The VAS/NDR card reads ₹14,574.00 as dark text (rgb 15,23,42) on white, so it is readable. Blitzship upload opens UniversalImportDialog (closed without committing). The Expenses import dialog opens and enables submit once a file is picked (not committed, to protect real data). Found one bug in the importers: pandas 3 misreads ISO dates in uploads. After testing, all-time net_profit is 60798.41, COGS 363820, VAS 14574 - all unchanged.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "Blitzship/Shiprocket billing/COD remittance importers (blitzship_billing._iso L103, shiprocket_billing L106, cod_reconciliation L72)", "issue": "pandas 3.0.5 pd.to_datetime(v, dayfirst=True) reads an ISO date as YYYY-DD-MM. In this environment '2026-11-01' became 2026-01-11. Seen in the UI: a Blitzship CSV row dated 2026-11-01 showed as 2026-01-11 in the UniversalImportDialog record table. Any upload with ISO dates (and day <= 12) gets the wrong transaction month. This affects date-range profit and dedup keys. Not a regression from this task, but it is live.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/finance/cogs/preview", "issue": "Each preview inserts a cogs_previews document that never expires (no TTL and no cleanup of 'pending' ones). Unused previews pile up."},
+      {"endpoint": "POST /api/finance/cogs (rename only)", "issue": "set_product_name upserts a cogs_config row for an unknown SKU (no unit_cogs/history). This creates an orphan config row for any typo'd SKU."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Recalculate Historical COGS (all SKUs) preview", "issues": ["'Re-apply the saved timeline to order lines whose snapshot differs' is repeated 9 times (once per SKU) with no SKU or product label. Show the product name per timeline block, or show one line."]},
+      {"screen": "Products > Edit dialog -> cogs-change-dialog", "issues": ["Cancel in the change dialog also closes the parent Edit dialog (onClose calls setEditing(null)). Only Back keeps the user in context. Probably acceptable, but it may surprise users."]},
+      {"screen": "CogsChangeDialog default start date", "issues": ["today() uses toISOString(), which is the UTC date. For IST users between 00:00 and 05:30 the default 'Effective from' is yesterday."]},
+      {"screen": "Products summary", "issues": ["'Total COGS' ₹4,92,012 (all shipped lines including RTO/in-transit) and the Profit Engine COGS ₹3,63,820 (delivered only) use different bases, and the card does not say which. Add a sub-label."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_cogs_unified_api_iter42.py", "/app/backend/tests/test_cogs_unified.py", "/app/test_reports/pytest/pytest_iter42.xml"],
+  "action_items": [
+    "HIGH: fix the date parsing in blitzship_billing._iso, shiprocket_billing and cod_reconciliation. Detect ^\\d{4}-\\d{2}-\\d{2} and parse it as ISO (dayfirst=False / format='ISO8601'). Use dayfirst=True only for DD-MM-YYYY / DD/MM/YYYY strings. Then check existing imports for swapped dates.",
+    "Add a TTL or expiry for cogs_previews (e.g. a TTL index on created_at, or delete pending previews older than 1 day).",
+    "Label each SKU's changes in the multi-SKU recalc preview.",
+    "Optional: compute the default COGS start date in local time (IST), not UTC.",
+    "Remove or replace the obsolete COGS tests in tests/test_iter41_cogs_timeline_vas.py that use the removed /cogs/period endpoints."
+  ],
+  "critical_code_review_comments": [
+    "cogs_changes.apply only checks cogs_config.updated_at plus (affected_lines, affected_cogs_after) for staleness. Two different line sets with the same count and total would pass. This is fine in practice; a hash of affected snap_ids would be stricter.",
+    "cogs_changes._insert_period rejects set_current/add when the new start falls before an existing later period, even if the user only wants to fill the gap before it (they must give an end_date). The error text is clear, so this is OK.",
+    "compute_impact loads the whole ledger and all shipment lines for every preview (~1s here). That is acceptable now but will grow with data.",
+    "Legacy snapshots inside the gap before a SKU's first period are reported as conflicts (290 for SKU 500), as designed. The UI shows only 5 rows in a scroll box, which is fine."
+  ],
+  "updated_files": ["/app/backend/tests/test_cogs_unified_api_iter42.py"],
+  "success_rate": {"backend": "100% (17/17 for COGS/VAS/profit; the separate importer date-parse bug was found in UI testing)", "frontend": "100% of requested flows rendered and integrated; 4 minor design notes"},
+  "seed_data_creation": "None kept. A throwaway SKU TEST_HTTP_<uuid> was created and fully removed (cogs_config, order_line_cogs, cogs_previews, cogs_audit filtered by sku). I deleted the 17 preview docs created by my runs by id. 2 pending previews from 12:50 (made before my run) were left alone. No apply was run on real SKUs. VAS stays at 14574. No expenses or Blitzship import was committed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run pytest tests/test_cogs_unified.py tests/test_cogs_unified_api_iter42.py (17 tests, safe: real SKUs are preview-only and previews are marked 'discarded_by_test'). Baseline: all-time net_profit 60798.41, COGS 363820, VAS 14574. The app is in light theme. Profit-page CogsMissing (cogs-save-*) was not visible because 0 delivered lines lack COGS, so that entry point is code-reviewed only. Real product ids equal their SKUs (e.g. product-row-500).",
+  "rca of the issue": "Importer date bug: with pandas 3.0.5, pd.to_datetime('2026-11-01', dayfirst=True) returns 2026-01-11 (checked in a python shell in the backend env). To reproduce: upload a CSV with Date=2026-11-01 via Blitzship 'Shipping Charges'; the record table shows 2026-01-11. Fix: parse ISO-looking strings without dayfirst."
+}

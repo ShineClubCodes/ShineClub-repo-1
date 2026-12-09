@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 
 const inr = (n) => (n === null || n === undefined) ? "—" : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(n);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const TITLES = { set_current: "Set product cost", add: "Add cost period", correct: "Correct historical cost", recalc: "Recalculate historical COGS" };
 
 function Stat({ l, v, tone, testid }) {
@@ -33,12 +33,15 @@ function IssueList({ title, rows, count, testid }) {
 }
 
 export function CogsPreview({ p }) {
-  const imp = p.impact; const tl = Object.values(p.timelines || {});
+  const imp = p.impact; const tl = Object.entries(p.timelines || {});
+  const multi = tl.length > 1;
   return (
     <div className="space-y-3 text-sm" data-testid="cogs-preview">
-      {tl.map((t, i) => (
-        <div key={i} className="space-y-1" data-testid={`cogs-preview-changes-${i}`}>
-          {t.changes.map((c, j) => <p key={j} className="text-xs text-slate-300 flex items-center gap-1.5"><ArrowRight className="h-3 w-3 text-amber-300" />{c}</p>)}
+      {multi && <p className="text-xs text-slate-300">Re-apply the saved timeline to order lines whose snapshot differs · {tl.length} products checked</p>}
+      {tl.map(([sku, t], i) => (multi && !t.issues?.gaps?.length) ? null : (
+        <div key={sku} className="space-y-1" data-testid={`cogs-preview-changes-${i}`}>
+          {multi && <p className="text-[11px] font-medium text-slate-400">SKU {sku}</p>}
+          {!multi && t.changes.map((c, j) => <p key={j} className="text-xs text-slate-300 flex items-center gap-1.5"><ArrowRight className="h-3 w-3 text-amber-300" />{c}</p>)}
           {t.issues?.gaps?.map((g, j) => <p key={`g${j}`} className="text-[11px] text-amber-300">Gap {g.from} → {g.to || "onwards"}: {g.note}</p>)}
         </div>))}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">

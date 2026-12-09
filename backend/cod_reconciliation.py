@@ -8,6 +8,7 @@
    only the wallet balance; /orders/processing/cod-remittance → 404; the only documented webhook is
    tracking). Without a report, the figure is DATA UNAVAILABLE — never inferred.
 """
+import re
 import asyncio
 import hashlib
 import json
@@ -69,7 +70,7 @@ def _dt(v):
     if v is None or (isinstance(v, float) and pd.isna(v)) or str(v).strip() in ("", "-", "nan", "None", "NaT"):
         return None
     try:
-        return pd.to_datetime(v, dayfirst=True).date().isoformat()
+        return pd.to_datetime(v, dayfirst=not re.match(r"^\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}", str(v))).date().isoformat()
     except Exception:
         return None
 

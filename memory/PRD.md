@@ -536,3 +536,15 @@ support fallback matching (order #1006 seeded with missing Shopify ID).
 - Date-wise COGS: POST/PUT /api/finance/cogs/period, timeline with corrections, auto-close, overlap reject, gap detection; legacy COGS normalized as a period from 2024-01-01.
 ### Backlog
 - VAS/NDR amount white-on-white in light theme; Products loading state; bounded period inside ongoing leaves no cost after it; inline/Edit COGS still use legacy POST /finance/cogs; VAS row in profit trace.
+
+## 2026-12-09 — Unified date-effective COGS engine
+- cogs_changes.py: single preview -> approve -> apply pipeline (set_current/add/correct/recalc) used by Products quick box, Edit dialog, Timeline, Recalculate, Profit missing-COGS fixer, Financial Dashboard COGS card. Legacy direct-save blocked (POST /finance/cogs = rename only).
+- Shipment date selects cost period; Profit Engine still recognises COGS on delivery date. Uncovered dates flagged missing (never 0/latest). Cancelled excluded; RTO snapshotted but not in profit.
+- Bounded period inside ongoing auto-splits with continuation (shown in preview). Overlaps/same-start rejected. Stale previews 409. Audit in cogs_audit; previews in cogs_previews.
+- Merge/unmerge now re-snapshot only affected SKUs (audited) instead of wiping all snapshots.
+- VAS/NDR drill-down row (Manual Entry, all-time only). Light-mode contrast fix. Products loading/error/empty states.
+- Fixed importer ISO date bug (pandas dayfirst misread YYYY-MM-DD) in blitzship_billing, shiprocket_billing, cod_reconciliation.
+- Before/after figures identical: all-time net 60798.41, COGS 363820, VAS 14574 (memory/fin_before.json, fin_after.json).
+### Backlog
+- Expire unused cogs_previews; rename endpoint creates orphan config for unknown SKU; Products 'Total COGS' basis label (all shipped vs delivered); Cancel in change dialog also closes Edit dialog.
+- Legacy snapshots dated before each SKU's first period are preserved and listed as conflicts — user should add earlier periods to formally cover them.
