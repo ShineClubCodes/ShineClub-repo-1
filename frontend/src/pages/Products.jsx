@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
+import { CogsChangeDialog } from "@/components/profit/CogsChangeDialog";
 import { Loader2, Pencil, Package, Search, TriangleAlert, RefreshCw, History, GitMerge, CheckCircle2 } from "lucide-react";
 
 const inr = (n) => (n === null || n === undefined) ? null : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
@@ -17,39 +18,21 @@ const NA = <span className="text-slate-600 italic">Missing</span>;
 function CogsBadge({ status }) {
   return status === "set"
     ? <Badge variant="outline" className="bg-emerald-500/15 text-emerald-300 border-emerald-500/25 text-[10px]" data-testid="cogs-status-set"><CheckCircle2 className="h-3 w-3 mr-1" />COGS Set</Badge>
+    : status === "no_current" ? <Badge variant="outline" className="bg-blue-500/15 text-blue-300 border-blue-500/25 text-[10px]" data-testid="cogs-status-no-current"><History className="h-3 w-3 mr-1" />No current cost</Badge>
     : <Badge variant="outline" className="bg-amber-500/15 text-amber-300 border-amber-500/25 text-[10px]" data-testid="cogs-status-missing"><TriangleAlert className="h-3 w-3 mr-1" />COGS Missing</Badge>;
 }
 
-function PeriodRow({ sku, p, i }) {
-  const qc = useQueryClient();
-  const [edit, setEdit] = useState(false);
-  const [val, setVal] = useState(String(p.unit_cogs ?? ""));
-  const [reason, setReason] = useState("");
-  const fix = useMutation({
-    mutationFn: async () => (await api.put("/finance/cogs/period", { sku, start_date: p.start, unit_cogs: parseFloat(val), reason: reason || undefined })).data,
-    onSuccess: (d) => { toast.success(`Corrected — ${d.recosted?.snapshots_updated ?? 0} order line(s) in this period re-costed`); setEdit(false); qc.invalidateQueries(); },
-    onError: (e) => toast.error(e.response?.data?.detail || "Correction failed"),
-  });
+function PeriodRow({ p, i, onCorrect }) {
   return (
     <div className="text-xs bg-[#0f1219] rounded-lg px-3 py-2 border-l-2 border-amber-400" data-testid={`timeline-period-${i}`}>
       <div className="flex items-center gap-3">
         <div className="flex-1">
           <p className="text-slate-200 font-medium" data-testid={`timeline-period-cogs-${i}`}>₹{p.unit_cogs} <span className="text-slate-500">/ unit</span></p>
-          <p className="text-slate-500 text-[11px]">{p.start} → {p.end || "ongoing"}</p>
+          <p className="text-slate-500 text-[11px]">Shipped {p.start} → {p.end}{p.entered_on ? ` · entered ${p.entered_on}` : ""}{p.set_by ? ` by ${p.set_by}` : ""}</p>
           {p.reason && <p className="text-slate-600 text-[10px]">{p.reason}</p>}
         </div>
-        {!edit && <Button size="sm" variant="ghost" className="h-7 text-slate-400" onClick={() => setEdit(true)} data-testid={`timeline-correct-btn-${i}`}><Pencil className="h-3 w-3 mr-1" />Correct</Button>}
+        <Button size="sm" variant="ghost" className="h-7 text-slate-400" onClick={() => onCorrect(p)} data-testid={`timeline-correct-btn-${i}`}><Pencil className="h-3 w-3 mr-1" />Correct</Button>
       </div>
-      {edit && (
-        <div className="flex flex-wrap items-center gap-2 mt-2">
-          <Input type="number" min="0" value={val} onChange={(e) => setVal(e.target.value)} className="h-7 w-24 bg-[#141821] border-white/10 text-xs" data-testid={`timeline-correct-input-${i}`} />
-          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason for correction" className="h-7 flex-1 min-w-[140px] bg-[#141821] border-white/10 text-xs" data-testid={`timeline-correct-reason-${i}`} />
-          <Button size="sm" className="h-7 bg-amber-400 text-black hover:bg-amber-300" disabled={fix.isPending || val === "" || Number(val) < 0}
-            onClick={() => window.confirm(`Change this period's COGS from ₹${p.unit_cogs} to ₹${val}? Only orders dated ${p.start} → ${p.end} are re-costed.`) && fix.mutate()} data-testid={`timeline-correct-save-${i}`}>
-            {fix.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "Save"}</Button>
-          <Button size="sm" variant="ghost" className="h-7 text-slate-400" onClick={() => setEdit(false)} data-testid={`timeline-correct-cancel-${i}`}>Cancel</Button>
-        </div>
-      )}
       {p.corrections?.length > 0 && (
         <div className="mt-1.5 space-y-0.5" data-testid={`timeline-corrections-${i}`}>
           {p.corrections.map((c, j) => <p key={j} className="text-[10px] text-slate-500">Corrected ₹{c.from} → ₹{c.to} on {(c.at || "").slice(0, 10)}{c.reason ? ` — ${c.reason}` : ""}</p>)}
@@ -59,69 +42,69 @@ function PeriodRow({ sku, p, i }) {
   );
 }
 
-function CogsTimeline({ sku, onClose }) {
-  const qc = useQueryClient();
+function AuditList({ sku }) {
+  const { data } = useQuery({ queryKey: ["cogs-audit", sku], queryFn: async () => (await api.get("/finance/cogs/audit", { params: { sku } })).data, enabled: !!sku });
+  if (!data?.length) return null;
+  return (
+    <div className="border-t border-white/10 pt-3 space-y-1" data-testid="cogs-audit">
+      <p className="text-xs font-medium text-slate-300">Approved changes (audit)</p>
+      {data.map((r) => (
+        <div key={r.id} className="text-[11px] text-slate-500" data-testid={`cogs-audit-${r.id}`}>
+          {(r.entered_at || "").slice(0, 16).replace("T", " ")} · {r.action} · {r.entered_by || "—"} · {r.impact?.affected_orders ?? "—"} orders · {r.impact?.affected_units ?? "—"}u · profit {inr(r.impact?.profit_impact) ?? "—"}
+          {(Object.values(r.timelines || {})[0]?.changes || []).map((c, j) => <span key={j} className="block pl-3 text-slate-600">{c}</span>)}
+        </div>))}
+    </div>
+  );
+}
+
+function CogsTimeline({ sku, name, onClose }) {
+  const [change, setChange] = useState(null);
   const { data: t, isLoading } = useQuery({
     queryKey: ["cogs-timeline", sku],
     queryFn: async () => (await api.get(`/finance/cogs/timeline/${encodeURIComponent(sku)}`)).data,
     enabled: !!sku,
   });
-  const [newPeriod, setNewPeriod] = useState({ unit_cogs: "", start_date: "", end_date: "", reason: "" });
-  const add = useMutation({
-    mutationFn: async (p) => (await api.post("/finance/cogs/period", p)).data,
-    onSuccess: () => { toast.success("COGS period added"); setNewPeriod({ unit_cogs: "", start_date: "", end_date: "", reason: "" }); qc.invalidateQueries(); },
-    onError: (e) => toast.error(e.response?.data?.detail || "Failed to add period"),
-  });
-  if (isLoading) return <div className="flex items-center gap-2 text-slate-400 py-4"><Loader2 className="h-4 w-4 animate-spin" />Loading timeline…</div>;
+  if (isLoading) return <div className="flex items-center gap-2 text-slate-400 py-4" data-testid="timeline-loading"><Loader2 className="h-4 w-4 animate-spin" />Loading timeline…</div>;
   const periods = t?.periods || [];
   const gaps = t?.gaps || [];
-  const set = (k) => (e) => setNewPeriod((p) => ({ ...p, [k]: e.target.value }));
   return (
     <div className="space-y-4" data-testid="cogs-timeline">
       {periods.length > 0 ? (
-        <div className="space-y-2">{periods.map((p, i) => <PeriodRow key={`${p.start}-${i}`} sku={sku} p={p} i={i} />)}</div>
+        <div className="space-y-2">{periods.map((p, i) => <PeriodRow key={`${p.start}-${i}`} p={p} i={i}
+          onCorrect={(pp) => setChange({ action: "correct", initial: { start_date: pp.start, unit_cogs: String(pp.unit_cogs) } })} />)}</div>
       ) : <p className="text-sm text-slate-500" data-testid="timeline-empty">No COGS periods defined yet.</p>}
       {gaps.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3" data-testid="timeline-gaps">
-          <p className="text-xs font-medium text-amber-400 mb-1">COGS Gaps Detected</p>
-          {gaps.map((g, i) => <p key={i} className="text-[11px] text-amber-300">{g.from} → {g.to}: {g.note}</p>)}
+          <p className="text-xs font-medium text-amber-400 mb-1">Missing cost periods</p>
+          {gaps.map((g, i) => <p key={i} className="text-[11px] text-amber-300">{g.from} → {g.to || "onwards"}: {g.note}</p>)}
         </div>
       )}
-      <div className="border-t border-white/10 pt-3 space-y-2">
-        <p className="text-xs font-medium text-slate-300">Add New COGS Period</p>
-        <p className="text-[11px] text-slate-500">A new start date automatically closes the current ongoing period the day before. Orders outside the new period keep their existing cost.</p>
-        <div className="grid grid-cols-2 gap-2">
-          <div><p className="text-[11px] text-slate-500 mb-1">Unit COGS (₹)</p><Input type="number" min="0" value={newPeriod.unit_cogs} onChange={set("unit_cogs")} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-cogs" /></div>
-          <div><p className="text-[11px] text-slate-500 mb-1">Start Date</p><Input type="date" value={newPeriod.start_date} onChange={set("start_date")} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-start" /></div>
-          <div><p className="text-[11px] text-slate-500 mb-1">End Date (optional)</p><Input type="date" value={newPeriod.end_date} onChange={set("end_date")} className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-end" /></div>
-          <div><p className="text-[11px] text-slate-500 mb-1">Reason</p><Input value={newPeriod.reason} onChange={set("reason")} placeholder="e.g. Supplier price change" className="bg-[#0f1219] border-white/10 h-8 text-xs" data-testid="timeline-new-reason" /></div>
-        </div>
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" size="sm" onClick={onClose} className="border-white/10" data-testid="timeline-close">Close</Button>
-          <Button size="sm" onClick={() => add.mutate({ sku, ...newPeriod, end_date: newPeriod.end_date || undefined, unit_cogs: parseFloat(newPeriod.unit_cogs) })} disabled={add.isPending || !newPeriod.unit_cogs || Number(newPeriod.unit_cogs) < 0 || !newPeriod.start_date} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="timeline-add-period">
-            {add.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : null} Add Period</Button>
-        </div>
+      {t?.overlaps?.length > 0 && <p className="text-[11px] text-red-400" data-testid="timeline-overlaps">Overlapping periods: {t.overlaps.map((o) => `${o.a.join("→")} / ${o.b.join("→")}`).join("; ")}</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" size="sm" onClick={onClose} className="border-white/10" data-testid="timeline-close">Close</Button>
+        <Button size="sm" variant="outline" className="border-white/10" onClick={() => setChange({ action: "recalc" })} data-testid="timeline-recalc">Review snapshots</Button>
+        <Button size="sm" onClick={() => setChange({ action: "add" })} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="timeline-add-period">Add cost period</Button>
       </div>
+      <AuditList sku={sku} />
+      <CogsChangeDialog open={!!change} onClose={() => setChange(null)} sku={sku} productName={name}
+        action={change?.action} initial={change?.initial} lockStart={change?.action === "correct"} />
     </div>
   );
 }
 
 function CogsCell({ product }) {
-  const qc = useQueryClient();
   const [val, setVal] = useState(product.unit_cogs ?? "");
-  const [dirty, setDirty] = useState(false);
-  const save = useMutation({
-    mutationFn: async () => (await api.post("/finance/cogs", { sku: product.sku || product.product_id, product_name: product.name, unit_cogs: val === "" ? null : parseFloat(val) })).data,
-    onSuccess: () => { toast.success(`COGS saved for ${product.name} — historical orders backfilled`); setDirty(false); qc.invalidateQueries(); },
-    onError: (e) => toast.error(e.response?.data?.detail || "Save failed"),
-  });
+  const [open, setOpen] = useState(false);
+  const dirty = String(val) !== String(product.unit_cogs ?? "") && val !== "";
   return (
     <div className="flex items-center gap-1">
       <span className="text-slate-500 text-xs">₹</span>
-      <Input type="number" value={val} onChange={(e) => { setVal(e.target.value); setDirty(true); }}
-        onKeyDown={(e) => { if (e.key === "Enter" && dirty) save.mutate(); }}
+      <Input type="number" min="0" value={val} onChange={(e) => setVal(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && dirty) setOpen(true); }}
         placeholder="Set COGS" className="h-7 w-24 bg-[#0f1219] border-white/10 text-xs tabular-nums" data-testid={`product-cogs-input-${product.product_id}`} />
-      {dirty && <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending} className="h-7 px-2 bg-amber-400 text-black hover:bg-amber-300" data-testid={`product-cogs-inline-save-${product.product_id}`}>{save.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "✓"}</Button>}
+      {dirty && <Button size="sm" onClick={() => setOpen(true)} className="h-7 px-2 bg-amber-400 text-black hover:bg-amber-300" data-testid={`product-cogs-inline-save-${product.product_id}`}>✓</Button>}
+      <CogsChangeDialog open={open} onClose={() => { setOpen(false); setVal(product.unit_cogs ?? ""); }} sku={product.sku || product.product_id}
+        productName={product.name} action="set_current" initial={{ unit_cogs: String(val) }} />
     </div>
   );
 }
@@ -148,7 +131,7 @@ export default function Products() {
   const [mapping, setMapping] = useState(null);
   const [mergeInto, setMergeInto] = useState("");
 
-  const { data, isLoading } = useQuery({ queryKey: ["products", search, sort], queryFn: async () => (await api.get("/finance/products", { params: { search: search || undefined, sort } })).data });
+  const { data, isLoading, isFetching, isError } = useQuery({ queryKey: ["products", search, sort], queryFn: async () => (await api.get("/finance/products", { params: { search: search || undefined, sort } })).data });
   const { data: dq } = useQuery({ queryKey: ["products-dq"], queryFn: async () => (await api.get("/finance/products/data-quality")).data });
   const { data: suggestions } = useQuery({ queryKey: ["products-suggested"], queryFn: async () => (await api.get("/finance/products/suggested-merges")).data });
 
@@ -162,20 +145,16 @@ export default function Products() {
     onSuccess: () => { toast.success("Dismissed"); qc.invalidateQueries(); },
   });
 
-  const save = useMutation({
-    mutationFn: async () => (await api.post("/finance/cogs", { sku: editing.sku || editing.product_id, product_name: name, unit_cogs: cogs === "" ? null : parseFloat(cogs), effective_date: effDate || undefined })).data,
-    onSuccess: () => { toast.success("COGS saved — flows into every dashboard immediately"); setEditing(null); qc.invalidateQueries(); },
+  const saveName = useMutation({
+    mutationFn: async () => (await api.post("/finance/cogs", { sku: editing.sku || editing.product_id, product_name: name })).data,
+    onSuccess: () => { toast.success("Product name saved"); qc.invalidateQueries(); },
     onError: (e) => toast.error(e.response?.data?.detail || "Save failed"),
   });
+  const [change, setChange] = useState(null);
   const discover = useMutation({
     mutationFn: async () => (await api.post("/finance/products/discover")).data,
     onSuccess: (d) => { toast.success(`Discovered ${d.discovery.discovered} products (${d.discovery.created} new)`); qc.invalidateQueries(); },
     onError: (e) => toast.error(e.response?.data?.detail || "Discovery failed"),
-  });
-  const recalc = useMutation({
-    mutationFn: async () => (await api.post("/finance/cogs/recalculate")).data,
-    onSuccess: (d) => { toast.success(`Historical COGS recalculated — ${d.snapshots_created} line snapshots rebuilt`); qc.invalidateQueries(); },
-    onError: (e) => toast.error(e.response?.data?.detail || "Recalc failed"),
   });
   const merge = useMutation({
     mutationFn: async () => (await api.post(`/finance/products/${encodeURIComponent(mergeInto)}/map`, { source_key: mapping.product_id, action: "merge" })).data,
@@ -184,7 +163,8 @@ export default function Products() {
   });
 
   const s = data?.summary || {};
-  const openEdit = (p) => { setEditing(p); setName(p.name || ""); setCogs(p.unit_cogs ?? ""); setEffDate(""); };
+  const openEdit = (p) => { setEditing(p); setName(p.name || ""); setCogs(p.unit_cogs ?? ""); setEffDate(new Date().toISOString().slice(0, 10)); };
+  const loadingProducts = isLoading || (isFetching && !data);
   const SORTS = [["units", "Units"], ["total_cogs", "Total COGS"], ["unit_cogs", "Unit COGS"], ["name", "Name"]];
   const allProducts = data?.products || [];
 
@@ -196,7 +176,7 @@ export default function Products() {
           <p className="text-sm text-slate-500">Auto-discovered from the full Shiprocket shipment population · manual SKU COGS only · flows into all profitability</p></div>
         <div className="ml-auto flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => discover.mutate()} disabled={discover.isPending} className="border-white/10 text-slate-300 h-8" data-testid="products-discover-btn">{discover.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}Discover Products</Button>
-          <Button size="sm" variant="outline" onClick={() => recalc.mutate()} disabled={recalc.isPending} className="border-white/10 text-slate-300 h-8" data-testid="products-recalc-btn">{recalc.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <History className="h-3.5 w-3.5 mr-1.5" />}Recalculate Historical COGS</Button>
+          <Button size="sm" variant="outline" onClick={() => setChange({ action: "recalc" })} className="border-white/10 text-slate-300 h-8" data-testid="products-recalc-btn"><History className="h-3.5 w-3.5 mr-1.5" />Recalculate Historical COGS</Button>
         </div>
       </div>
 
@@ -273,8 +253,9 @@ export default function Products() {
             {["Product", "SKU", "Source", "Unit COGS", "Units", "Sales", "Total COGS", "Gross Profit", "Margin %", "COGS", "Mapping", "Synced", ""].map((h) => <TableHead key={h} className="text-slate-400 text-xs whitespace-nowrap">{h}</TableHead>)}
           </TableRow></TableHeader>
           <TableBody>
-            {isLoading ? <TableRow><TableCell colSpan={13} className="h-24 text-center text-slate-500"><Loader2 className="h-5 w-5 animate-spin inline" /></TableCell></TableRow>
-              : allProducts.length === 0 ? <TableRow><TableCell colSpan={13} className="h-16 text-center text-slate-500">No products — run Discover Products or a full Sync</TableCell></TableRow>
+            {loadingProducts ? <TableRow data-testid="products-loading"><TableCell colSpan={13} className="h-24 text-center text-slate-500"><Loader2 className="h-5 w-5 animate-spin inline mr-2" />Loading products…</TableCell></TableRow>
+              : isError ? <TableRow data-testid="products-error"><TableCell colSpan={13} className="h-16 text-center text-red-400">Could not load products — try again</TableCell></TableRow>
+              : allProducts.length === 0 ? <TableRow><TableCell colSpan={13} className="h-16 text-center text-slate-500" data-testid="products-empty">No products — run Discover Products or a full Sync</TableCell></TableRow>
                 : allProducts.map((p) => (
                   <TableRow key={p.product_id} className="border-white/5 text-sm" data-testid={`product-row-${p.product_id}`}>
                     <TableCell className="text-slate-200 max-w-[220px]">{p.name}{p.name_variants && <span title={`Also seen as: ${p.name_variants.join(", ")}`} className="ml-1 text-[10px] text-amber-400/70">⚑</span>}</TableCell>
@@ -308,15 +289,16 @@ export default function Products() {
           <div className="space-y-3">
             <div><p className="text-xs text-slate-500 mb-1">SKU (stable — never changes)</p><Input value={editing?.sku || editing?.product_id || ""} disabled className="bg-[#0f1219] border-white/10 text-slate-400 font-mono" data-testid="product-edit-sku" /></div>
             <div><p className="text-xs text-slate-500 mb-1">Product Name (display only — mapping stays on SKU)</p><Input value={name} onChange={(e) => setName(e.target.value)} className="bg-[#0f1219] border-white/10" data-testid="product-edit-name" /></div>
-            <div><p className="text-xs text-slate-500 mb-1">Unit COGS (₹) — product cost only (no ads/shipping/fees)</p><Input type="number" value={cogs} onChange={(e) => setCogs(e.target.value)} placeholder="Not set" className="bg-[#0f1219] border-white/10" data-testid="product-edit-cogs" /></div>
-            <div><p className="text-xs text-slate-500 mb-1">Effective from (optional) — earlier orders keep their prior cost</p><Input type="date" value={effDate} onChange={(e) => setEffDate(e.target.value)} className="bg-[#0f1219] border-white/10" data-testid="product-edit-effdate" /></div>
+            <div><p className="text-xs text-slate-500 mb-1">Unit COGS (₹) — product cost only (no ads/shipping/fees)</p><Input type="number" min="0" value={cogs} onChange={(e) => setCogs(e.target.value)} placeholder="Not set" className="bg-[#0f1219] border-white/10" data-testid="product-edit-cogs" /></div>
+            <div><p className="text-xs text-slate-500 mb-1">Effective from (shipment date) — orders shipped earlier keep their cost</p><Input type="date" value={effDate} onChange={(e) => setEffDate(e.target.value)} className="bg-[#0f1219] border-white/10" data-testid="product-edit-effdate" /></div>
             {editing?.history_versions > 0 && <p className="text-[11px] text-slate-500">{editing.history_versions} historical COGS version(s) on record — past order snapshots stay stable.</p>}
             <Button size="sm" variant="outline" className="w-full border-white/10" onClick={() => { setTimeline(editing); setEditing(null); }} data-testid="product-edit-timeline">
               <History className="h-3.5 w-3.5 mr-1" /> View COGS Timeline</Button>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)} className="border-white/10">Cancel</Button>
-            <Button onClick={() => save.mutate()} disabled={save.isPending} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="product-edit-save">{save.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null} Save COGS</Button>
+            <Button variant="outline" onClick={() => saveName.mutate()} disabled={saveName.isPending || !name || name === editing?.name} className="border-white/10" data-testid="product-edit-save-name">{saveName.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null} Save name</Button>
+            <Button onClick={() => setChange({ action: "set_current", sku: editing.sku || editing.product_id, name: name || editing.name, initial: { unit_cogs: String(cogs), start_date: effDate } })} disabled={cogs === "" || Number(cogs) < 0 || !effDate} className="bg-amber-400 text-black hover:bg-amber-300" data-testid="product-edit-save">Preview cost change</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -325,9 +307,12 @@ export default function Products() {
       <Dialog open={!!timeline} onOpenChange={(o) => !o && setTimeline(null)}>
         <DialogContent className="bg-[#141821] border-white/10 text-slate-100 max-w-2xl max-h-[80vh] overflow-y-auto">
           <DialogHeader><DialogTitle className="flex items-center gap-2"><History className="h-4 w-4" /> COGS Timeline — {timeline?.name}</DialogTitle></DialogHeader>
-          <CogsTimeline sku={timeline?.sku || timeline?.product_id} onClose={() => setTimeline(null)} />
+          <CogsTimeline sku={timeline?.sku || timeline?.product_id} name={timeline?.name} onClose={() => setTimeline(null)} />
         </DialogContent>
       </Dialog>
+
+      <CogsChangeDialog open={!!change} onClose={() => { setChange(null); setEditing(null); }} sku={change?.sku} productName={change?.name}
+        action={change?.action} initial={change?.initial} />
 
       {/* Mapping / merge dialog */}
       <Dialog open={!!mapping} onOpenChange={(o) => !o && setMapping(null)}>

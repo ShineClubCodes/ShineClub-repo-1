@@ -41,7 +41,7 @@ export const ManualVasNdr = () => {
         </div>
         {!editing ? (
           <div className="flex items-center gap-3">
-            <span className="text-xl font-semibold text-white tabular-nums" data-testid="manual-vas-ndr-current">{isLoading ? "…" : inr(current)}</span>
+            <span className="text-xl font-semibold text-slate-100 tabular-nums" data-testid="manual-vas-ndr-current">{isLoading ? "…" : inr(current)}</span>
             <Button size="sm" variant="outline" className="border-white/10 text-slate-200" onClick={() => { setValue(String(current)); setEditing(true); }} data-testid="manual-vas-ndr-edit-btn"><Pencil className="h-3.5 w-3.5 mr-1.5" /> Edit</Button>
           </div>
         ) : (

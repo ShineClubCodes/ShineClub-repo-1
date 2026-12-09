@@ -42,6 +42,7 @@ DEFAULT_SETTINGS = {
 # (expense_classification.py). Only the OPERATING bucket is deducted from profit.
 import expense_classification as exp_cls
 import cogs_engine
+import cogs_changes
 
 DATE_FIELDS = {"order_date": "order_date", "delivery_date": "delivered_date", "rto_date": "rto_received_date"}
 DATE_LABELS = {"order_date": "Order Date", "delivery_date": "Delivery Date", "rto_date": "RTO Date"}
@@ -111,61 +112,51 @@ async def list_cogs(user=Depends(get_current_user)):
 
 @finance_router.post("/cogs")
 async def upsert_cogs(payload: dict = Body(...), user=Depends(get_current_user)):
-    """Manual COGS entry — the ONLY way COGS changes. Effective-dated + versioned; historical
-    snapshots stay stable. Backfills snapshots for this SKU's lines that don't have one yet."""
+    """Product display name only. Every COGS cost change goes through /cogs/preview + /cogs/apply."""
     sku = str(payload.get("sku") or "").strip()
     if not sku:
         raise HTTPException(status_code=400, detail="sku is required")
-    res = await cogs_engine.set_cogs(
-        sku, payload.get("unit_cogs"),
-        product_name=payload.get("product_name"),
-        effective_date=payload.get("effective_date"))
-    await db.reconciliation_cache.delete_many({})  # profit/cockpit results change with COGS
-    return res
+    if payload.get("unit_cogs") not in (None, ""):
+        raise HTTPException(status_code=400, detail="COGS changes need a preview and approval: use POST /api/finance/cogs/preview")
+    if not payload.get("product_name"):
+        raise HTTPException(status_code=400, detail="product_name is required")
+    return await cogs_engine.set_product_name(sku, payload["product_name"])
 
 
-@finance_router.post("/cogs/period")
-async def add_cogs_period(payload: dict = Body(...), user=Depends(get_current_user)):
-    """Add a new COGS period for a product. Prevents overlaps; warns about gaps."""
-    sku = str(payload.get("sku") or "").strip()
-    if not sku:
-        raise HTTPException(status_code=400, detail="sku is required")
+@finance_router.post("/cogs/preview")
+async def cogs_preview(payload: dict = Body(...), user=Depends(get_current_user)):
+    """Unified COGS change preview (set_current | add | correct | recalc). Writes nothing to COGS."""
     try:
-        res = await cogs_engine.add_cogs_period(
-            sku, payload.get("unit_cogs"), payload.get("start_date"), payload.get("end_date"),
-            reason=payload.get("reason"), user=user.get("email"))
+        return await cogs_changes.preview(payload.get("action"), payload, user.get("email"))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    await db.reconciliation_cache.delete_many({})
-    return res
 
 
-@finance_router.put("/cogs/period")
-async def correct_cogs_period(payload: dict = Body(...), user=Depends(get_current_user)):
+@finance_router.post("/cogs/apply")
+async def cogs_apply(payload: dict = Body(...), user=Depends(get_current_user)):
+    """Apply an approved preview. Rejected if the timeline or order data changed since the preview."""
     try:
-        res = await cogs_engine.correct_cogs_period(
-            payload.get("sku"), payload.get("start_date"), payload.get("unit_cogs"),
-            reason=payload.get("reason"), user=user.get("email"))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    await db.reconciliation_cache.delete_many({})
-    return res
+        return await cogs_changes.apply(payload.get("preview_id"), user.get("email"))
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@finance_router.get("/cogs/audit")
+async def cogs_audit(sku: str = None, user=Depends(get_current_user)):
+    return await cogs_changes.audit_log(sku)
 
 
 @finance_router.get("/cogs/timeline/{sku}")
 async def cogs_timeline(sku: str, user=Depends(get_current_user)):
-    """Full COGS history for a product with gap detection."""
     return await cogs_engine.get_cogs_timeline(sku)
-
-
-@finance_router.post("/cogs/recalculate")
-async def recalc_cogs(user=Depends(get_current_user)):
-    """Explicit: rebuild ALL applied-COGS snapshots from current effective-dated versions."""
-    return await cogs_engine.recalculate_historical()
 
 
 @finance_router.delete("/cogs/{sku}")
 async def delete_cogs(sku: str, user=Depends(get_current_user)):
+    if await db.order_line_cogs.count_documents({"sku": sku}):
+        raise HTTPException(status_code=400, detail="This product has costed orders — correct its periods instead of deleting")
     await db.cogs_config.delete_one({"sku": sku})
     return {"ok": True}
 
@@ -296,7 +287,7 @@ async def products(search: str = None, sort: str = "units",
             "revenue_after_cogs": a.get("gross_profit"),
             "margin_pct": a.get("gross_margin_pct"), "cogs_pct": a.get("cogs_pct"),
             "status": "configured" if uc is not None else "not_configured",
-            "cogs_status": "set" if uc is not None else "missing",
+            "cogs_status": "set" if uc is not None else ("no_current" if cogs_engine.normalized_history(cfg) else "missing"),
             "units_missing_cogs": a.get("units_missing_cogs", 0),
             "active": c.get("active", True),
             "mapping_status": c.get("mapping_status", "ok"),
@@ -389,7 +380,7 @@ async def map_product(product_key: str, payload: dict = Body(...), user=Depends(
     await db.products.update_one({"_id": target}, {"$set": {"mapping_status": "ok", "updated_at": now_iso()}})
     # rebuild snapshots + catalog so aggregates reflect the merge immediately
     await cogs_engine.discover_products()
-    await cogs_engine.recalculate_historical()
+    await cogs_changes.resnapshot_skus(list(sources) + [target], "product_merge", user.get("email"))
     await db.reconciliation_cache.delete_many({})
     return {"ok": True, "merged": sources, "into": target}
 
@@ -403,9 +394,10 @@ async def suggested_merges(user=Depends(get_current_user)):
 @finance_router.post("/products/{product_key}/unmerge")
 async def unmerge_product(product_key: str, user=Depends(get_current_user)):
     """Undo merges into this canonical product (removes its aliases)."""
+    aliases = [x["_id"] for x in await db.product_merges.find({"canonical": product_key}).to_list(1000)]
     r = await db.product_merges.delete_many({"canonical": product_key})
     await cogs_engine.discover_products()
-    await cogs_engine.recalculate_historical()
+    await cogs_changes.resnapshot_skus(aliases + [product_key], "product_unmerge", user.get("email"))
     await db.reconciliation_cache.delete_many({})
     return {"ok": True, "aliases_removed": r.deleted_count}
 

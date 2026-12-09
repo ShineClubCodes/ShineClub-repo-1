@@ -1,8 +1,6 @@
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, ChevronDown, PackageOpen } from "lucide-react";
-import { toast } from "sonner";
-import api from "@/lib/api";
+import { ChevronDown, PackageOpen } from "lucide-react";
+import { CogsChangeDialog } from "@/components/profit/CogsChangeDialog";
 import { inr, Section } from "@/components/profit/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,17 +9,7 @@ export function CogsMissing({ cogs, start, end }) {
   const list = cogs.missing_list || [];
   const [open, setOpen] = useState(false);
   const [inputs, setInputs] = useState({});
-  const qc = useQueryClient();
-  const save = useMutation({
-    mutationFn: async ({ sku, unit_cogs, product_name }) =>
-      (await api.post("/finance/cogs", { sku, unit_cogs, product_name })).data,
-    onSuccess: (r, v) => {
-      toast.success(`COGS set for ${v.product_name || v.sku} — recalculating profit…`);
-      setInputs((x) => ({ ...x, [v.sku]: "" }));
-      ["pe-report", "profit-report", "cockpit", "pe-acceptance"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
-    },
-    onError: (e) => toast.error(e.response?.data?.detail || "Could not save"),
-  });
+  const [change, setChange] = useState(null);
   if (cogs.complete || !list.length) return null;
   // unique missing products with total units (not a cost estimate — just what needs pricing)
   const bySku = {};
@@ -46,9 +34,8 @@ export function CogsMissing({ cogs, start, end }) {
               <span className="text-xs text-slate-500">₹ / unit</span>
               <Input type="number" min="0" step="0.01" value={inputs[x.sku] ?? ""} onChange={(e) => setInputs({ ...inputs, [x.sku]: e.target.value })}
                 placeholder="cost" className="h-7 w-24 bg-[#0f1219] border-white/10 text-xs tabular-nums" data-testid={`cogs-input-${x.sku}`} />
-              <Button size="sm" className="h-7 px-2.5 bg-amber-400 text-black hover:bg-amber-300" disabled={inputs[x.sku] === "" || inputs[x.sku] == null || save.isPending}
-                onClick={() => save.mutate({ sku: x.sku, unit_cogs: parseFloat(inputs[x.sku]), product_name: x.name })} data-testid={`cogs-save-${x.sku}`}>
-                {save.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "Set"}</Button>
+              <Button size="sm" className="h-7 px-2.5 bg-amber-400 text-black hover:bg-amber-300" disabled={inputs[x.sku] === "" || inputs[x.sku] == null}
+                onClick={() => setChange({ sku: x.sku, name: x.name, unit_cogs: inputs[x.sku] })} data-testid={`cogs-save-${x.sku}`}>Set…</Button>
             </div>
           </div>))}
       </div>
@@ -62,6 +49,8 @@ export function CogsMissing({ cogs, start, end }) {
             <span className="tabular-nums text-slate-200 shrink-0">{inr(o.realized_value)}</span>
           </div>))}
       </div>}
+      <CogsChangeDialog open={!!change} onClose={() => setChange(null)} sku={change?.sku} productName={change?.name}
+        action="add" initial={{ unit_cogs: change?.unit_cogs ?? "" }} />
     </Section>
   );
 }

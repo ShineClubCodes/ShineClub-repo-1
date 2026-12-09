@@ -175,7 +175,7 @@ export const ProfitEngine = ({ start, end }) => {
         <Tile l="Forward Shipping" v={inr(c.forward_shipping)} tone="cost" sub={`incl. excess-weight ${inr(c.excess_weight_in_forward)}`} testid="pe-forward" />
         <Tile l="RTO Shipping" v={inr(c.rto_shipping)} tone="cost" testid="pe-rto-ship" />
         <Tile l="COD Handling" v={inr(c.cod_handling)} tone="cost" testid="pe-cod" />
-        <Tile l="Shiprocket VAS/NDR/other" v={c.other_shiprocket.available ? inr(c.other_shiprocket.amount) : null} tone="cost" sub={c.other_shiprocket.available ? "passbook" : "upload passbook to include"} testid="pe-other-sr" />
+        <Tile l="Shiprocket VAS/NDR/other" v={c.other_shiprocket.available ? inr(c.other_shiprocket.amount) : null} tone="cost" sub={c.other_shiprocket.vas_ndr?.included ? `incl. VAS/NDR ${inr(c.other_shiprocket.vas_ndr.amount)} · Manual Entry · all-time` : c.other_shiprocket.vas_ndr?.amount ? "VAS/NDR is all-time only — see All-time range" : c.other_shiprocket.available ? "passbook" : "upload passbook to include"} testid="pe-other-sr" />
         <Tile l="Razorpay Fees" v={inr(c.razorpay_fees.amount)} tone="cost" sub={`${c.razorpay_fees.payments} payments · GST ${inr(c.razorpay_fees.gst_included)} included`} testid="pe-razorpay" />
         <Tile l="Meta Ads" v={inr(c.meta_ads.amount)} tone="cost" sub={c.meta_ads.coverage_gap ? `PARTIAL · synced only through ${c.meta_ads.synced_through}${c.meta_ads.needs_reauth ? " · reconnect Meta" : ""}` : `actual spend · funding ${inr(c.meta_ads.funding_excluded)} excluded`} testid="pe-meta" />
         <Tile l="Other Operating Exp." v={inr(c.other_operating_expenses.amount)} tone="cost" sub={`${c.other_operating_expenses.entries} entries`} testid="pe-ooe" />

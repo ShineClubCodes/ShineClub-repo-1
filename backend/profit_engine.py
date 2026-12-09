@@ -396,10 +396,16 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
     # manual all-time VAS/NDR entry (flows into Profit Engine exactly once)
     manual_vas = float(fs.get("manual_vas_ndr") or 0)
     vas_all_time = st <= "2024-01-01" and e >= date.today().isoformat()
-    if manual_vas and vas_all_time:
+    vas_included = bool(manual_vas and vas_all_time)
+    if vas_included:
         other_sr = _r((other_sr or 0) + manual_vas)
         other_avail = True
-        other_by["manual_vas_ndr"] = _r(manual_vas)
+        other_by["VAS/NDR Charges (manual, all-time)"] = _r(manual_vas)
+    vas_info = {"category": "VAS/NDR Charges", "amount": _r(manual_vas), "source": "Manual Entry",
+                "scope": "All-time amount", "included": vas_included,
+                "note": ("Included once in this all-time range" if vas_included else
+                         ("Not included — all-time amount, shown only in the All-time range (never split into months)"
+                          if manual_vas else "No VAS/NDR amount entered"))}
 
     # Razorpay — gateway fee (Razorpay 'fee' INCLUDES its GST 'tax'; counted once)
     rz_cfg = await db.razorpay_config.find_one({"_id": "singleton"}) or {}
@@ -623,7 +629,7 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
         "forward_shipping": {"amount": fwd, "records": sp["shipments_with_forward"], "source": "shipments.forward_freight", "date_basis": "Shipment date (incurred)"},
         "rto_shipping": {"amount": rto_s, "records": sp["shipments_with_rto_freight"], "source": "shipments.rto_freight", "date_basis": "Shipment date (incurred)"},
         "cod_handling": {"amount": cod, "records": sp["shipments_with_cod"], "source": "shipments.cod_fee", "date_basis": "Shipment date (incurred)"},
-        "other_shiprocket_charges": {"amount": other_sr, "records": sum(1 for r in pb["rows"] if r["category"] in shiprocket_billing.PASSBOOK_PROFIT_CATEGORIES), "source": "Shiprocket passbook uploads", "date_basis": "Charge date", "available": other_avail},
+        "other_shiprocket_charges": {"amount": other_sr, "records": sum(1 for r in pb["rows"] if r["category"] in shiprocket_billing.PASSBOOK_PROFIT_CATEGORIES) + (1 if vas_included else 0), "source": "Shiprocket passbook uploads" + (" + VAS/NDR Charges (Manual Entry, all-time)" if vas_included else ""), "date_basis": "Charge date" + (" · VAS/NDR: all-time" if vas_included else ""), "available": other_avail},
         "razorpay_fees": {"amount": gateway_fee, "records": len(rz_pays) if rz_connected else len(manual_fees), "source": "razorpay_payments.fee (incl. GST)" if rz_connected else "manual gateway_fees", "date_basis": "Payment capture date"},
         "meta_ads": {"amount": meta_out, "records": len(ins), "source": "meta_insights.spend", "date_basis": "Ad spend date", "available": meta_state != "unavailable"},
         "other_operating_expenses": {"amount": ooe, "records": len(op_rows), "source": "expenses (OPERATING bucket)", "date_basis": "Expense date"},
@@ -661,6 +667,7 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             "other_shiprocket": {"amount": other_sr, "available": other_avail,
                                  "by_category": {k: _r(v) for k, v in other_by.items()},
                                  "passbook_reconciliation": {k: _r(v) for k, v in recon_pb.items()},
+                                 "vas_ndr": vas_info,
                                  "shipment_level": {"freight": _r(fwd), "rto": _r(rto_s), "cod_charge": _r(cod)},
                                  "note": None if other_avail else "DATA UNAVAILABLE — VAS/NDR/Delivery Boost/Early COD/adjustments are not in the Shiprocket API. Upload the passbook (Shiprocket page)."},
             "blitzship_charges": {"amount": _r(bz["forward"] + bz["rto"] + bz["cod_fee"] + (bz_other or 0)) if bz_avail else None,
@@ -732,7 +739,9 @@ async def compute_profit(st: str, e: str, force: bool = False) -> dict:
             "forward_shipping": [{"shipment_id": s.get("shipment_id"), "awb": s.get("awb_number"), "date": _d(s.get("shipment_date")), "amount": s.get("forward_freight")} for s in per_ships if s.get("forward_freight")],
             "rto_shipping": [{"shipment_id": s.get("shipment_id"), "awb": s.get("awb_number"), "date": _d(s.get("shipment_date")), "amount": s.get("rto_freight")} for s in per_ships if s.get("rto_freight")],
             "cod_handling": [{"shipment_id": s.get("shipment_id"), "awb": s.get("awb_number"), "date": _d(s.get("shipment_date")), "amount": s.get("cod_fee")} for s in per_ships if s.get("cod_fee")],
-            "other_shiprocket_charges": [{**r, "amount": _r((r.get("debit") or 0) - (r.get("credit") or 0))} for r in pb["rows"] if r["category"] in shiprocket_billing.PASSBOOK_PROFIT_CATEGORIES],
+            "other_shiprocket_charges": ([{"category": "VAS/NDR Charges", "source": "Manual Entry", "scope": "All-time amount",
+                                           "date": "all-time", "amount": _r(manual_vas)}] if vas_included else [])
+                                        + [{**r, "amount": _r((r.get("debit") or 0) - (r.get("credit") or 0))} for r in pb["rows"] if r["category"] in shiprocket_billing.PASSBOOK_PROFIT_CATEGORIES],
             "razorpay_fees": ([{"payment_id": p.get("razorpay_payment_id"), "date": p.get("created_date"), "amount": p.get("fee"), "gst_included": p.get("tax")} for p in rz_pays]
                               if rz_connected else [{**f, "amount": f.get("amount")} for f in manual_fees]),
             "meta_ads": [{"external_id": x.get("external_id"), "date": x.get("date"), "campaign": x.get("campaign_name"), "amount": x.get("spend")} for x in ins],

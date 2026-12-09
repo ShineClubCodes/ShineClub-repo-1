@@ -160,244 +160,183 @@ async def discover_products():
 # --------------------------------------------------------------------------- #
 # COGS versioning
 # --------------------------------------------------------------------------- #
-async def _cogs_history():
-    """{sku: sorted[{unit_cogs, effective_date}]} from cogs_config (current + history)."""
-    rows = await db.cogs_config.find({}, {"_id": 0}).to_list(5000)
-    out = {}
-    for r in rows:
-        if r.get("unit_cogs") is None:
-            continue
-        sku = str(r["sku"])
-        hist = _normalized_history(r)
-        if hist:
-            out[sku] = hist
-    return out
+def _d10(v):
+    return str(v)[:10] if v else None
 
 
-def _pick_version(hist, dt):
-    """Latest version whose period covers dt. Respects end_date; never leaves uncosted."""
-    dt = (dt or date.today().isoformat())[:10]
-    chosen = None
-    for h in hist:
-        start = h.get("effective_date") or ""
-        end = h.get("end_date") or "9999-12-31"
-        if start <= dt <= end:
-            chosen = h
-            break
-        if start <= dt:
-            chosen = h
-    if chosen is None:
-        chosen = hist[0]
-    return float(chosen["unit_cogs"]), chosen.get("effective_date")
+def line_sku(ln):
+    return ln["sku"] or ((str(ln["product_id"]) if ln["product_id"] else None) or (_norm_name(ln["name"]) or None))
 
 
-async def set_cogs(sku, unit_cogs, product_name=None, effective_date=None):
-    """Manual COGS entry (the ONLY way COGS changes). Appends an effective-dated version to
-    history and backfills snapshots for lines of this SKU that don't yet have one."""
-    sku = str(sku or "").strip()
-    if not sku:
-        raise ValueError("sku required")
-    existing = await db.cogs_config.find_one({"sku": sku}) or {}
-    eff = effective_date or date.today().isoformat()
-    uc = None if unit_cogs in (None, "") else float(unit_cogs)
-    history = list(existing.get("history") or [])
-    if uc is not None:
-        # de-dupe identical (date,value); a new value on an existing date replaces that date's entry
-        history = [h for h in history if h.get("effective_date") != eff]
-        history.append({"unit_cogs": uc, "effective_date": eff, "set_at": now_iso()})
-        history.sort(key=lambda h: h.get("effective_date") or "")
-    doc = {"sku": sku,
-           "product_name": product_name if product_name is not None else existing.get("product_name"),
-           "unit_cogs": (uc if uc is not None else existing.get("unit_cogs")),
-           "effective_date": eff, "history": history, "updated_at": now_iso()}
-    await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
-    # keep the product catalog name label in sync with a manual rename (never COGS)
-    if product_name:
-        await db.products.update_one({"_id": sku}, {"$set": {"name": product_name}})
-    # backfill: snapshot historical + current lines of this SKU that have no snapshot yet.
-    applied = await apply_cogs(only_missing=True, skus={sku})
-    return {"sku": sku, "unit_cogs": doc["unit_cogs"], "effective_date": eff,
-            "history": history, "backfill": applied}
+def cost_basis(sh):
+    """Shipment date decides the unit cost. Order date only as a flagged fallback."""
+    if sh.get("shipment_date"):
+        return _d10(sh["shipment_date"]), "shipment_date"
+    if sh.get("order_date"):
+        return _d10(sh["order_date"]), "order_date_fallback"
+    return None, None
 
 
 def _valid_date(d, label):
     try:
-        return date.fromisoformat(str(d)).isoformat()
+        return date.fromisoformat(str(d)[:10]).isoformat()
     except (TypeError, ValueError):
         raise ValueError(f"{label} must be a valid YYYY-MM-DD date")
 
 
-def _normalized_history(existing):
-    """Seed legacy single-value COGS as a period; close stale open-ended entries at next start."""
+def _shift(d, days):
+    return (date.fromisoformat(d) + timedelta(days=days)).isoformat()
+
+
+def normalized_history(existing):
+    """Sorted periods. Legacy single-value COGS = one open period from its own effective date
+    (no invented earlier start). Legacy open-ended versions end the day before the next starts."""
     history = [dict(h) for h in (existing.get("history") or []) if h.get("unit_cogs") is not None]
     if not history and existing.get("unit_cogs") is not None:
-        history = [{"unit_cogs": float(existing["unit_cogs"]), "effective_date": "2024-01-01",
-                    "end_date": None, "reason": "Existing COGS (before date-wise periods)", "set_at": now_iso()}]
-    history.sort(key=lambda h: h.get("effective_date") or "")
+        eff = _d10(existing.get("effective_date")) or _d10(existing.get("updated_at")) or date.today().isoformat()
+        history = [{"unit_cogs": float(existing["unit_cogs"]), "effective_date": eff, "end_date": None,
+                    "reason": "Existing COGS (single value, before date-wise periods)", "legacy": True}]
+    for h in history:
+        h["unit_cogs"] = float(h["unit_cogs"])
+        h["effective_date"] = _d10(h.get("effective_date"))
+        h["end_date"] = _d10(h.get("end_date"))
+    history.sort(key=lambda h: h["effective_date"] or "")
     for h, nxt in zip(history, history[1:]):
-        if not h.get("end_date") or h["end_date"] >= nxt["effective_date"]:
-            h["end_date"] = (date.fromisoformat(nxt["effective_date"]) - timedelta(days=1)).isoformat()
+        if not h.get("end_date") and nxt["effective_date"] > (h["effective_date"] or ""):
+            h["end_date"] = _shift(nxt["effective_date"], -1)
     return history
 
 
-async def _save_history(sku, existing, history):
+def pick_period(hist, dt):
+    """The ONE period covering dt, else None (gap / before first / no date) → missing, never guessed."""
+    dt = _d10(dt)
+    if not dt:
+        return None
+    for h in hist:
+        if (h.get("effective_date") or "") <= dt <= (h.get("end_date") or "9999-12-31"):
+            return h
+    return None
+
+
+def timeline_issues(hist):
+    gaps, overlaps, invalid = [], [], []
+    for h in hist:
+        if h.get("end_date") and h["end_date"] < h["effective_date"]:
+            invalid.append({"start": h["effective_date"], "end": h["end_date"], "note": "End date before start date"})
+        if h["unit_cogs"] < 0:
+            invalid.append({"start": h["effective_date"], "note": "Negative unit cost"})
+    for i, h in enumerate(hist):
+        for g in hist[i + 1:]:
+            if h["effective_date"] <= (g.get("end_date") or "9999-12-31") and g["effective_date"] <= (h.get("end_date") or "9999-12-31"):
+                overlaps.append({"a": [h["effective_date"], h.get("end_date") or "ongoing"],
+                                 "b": [g["effective_date"], g.get("end_date") or "ongoing"]})
+    for h, nxt in zip(hist, hist[1:]):
+        if h.get("end_date") and nxt["effective_date"] > _shift(h["end_date"], 1):
+            gaps.append({"from": _shift(h["end_date"], 1), "to": _shift(nxt["effective_date"], -1),
+                         "note": "No COGS defined — orders shipped in this window are flagged missing"})
+    if hist and hist[-1].get("end_date"):
+        gaps.append({"from": _shift(hist[-1]["end_date"], 1), "to": None,
+                     "note": "No cost after the last period ends — later orders will be flagged missing"})
+    return {"gaps": gaps, "overlaps": overlaps, "invalid": invalid}
+
+
+async def _cogs_history():
+    rows = await db.cogs_config.find({}, {"_id": 0}).to_list(5000)
+    out = {}
+    for r in rows:
+        hist = normalized_history(r)
+        if hist:
+            out[str(r["sku"])] = hist
+    return out
+
+
+async def save_history(sku, history, product_name=None):
     history.sort(key=lambda h: h.get("effective_date") or "")
-    latest = history[-1] if history else {}
-    doc = {"sku": sku, "product_name": existing.get("product_name"), "history": history,
-           "unit_cogs": latest.get("unit_cogs", existing.get("unit_cogs")),
-           "effective_date": latest.get("effective_date", existing.get("effective_date")),
-           "updated_at": now_iso()}
-    await db.cogs_config.update_one({"sku": sku}, {"$set": doc}, upsert=True)
+    cur = pick_period(history, date.today().isoformat())
+    upd = {"sku": sku, "history": history, "unit_cogs": cur["unit_cogs"] if cur else None,
+           "effective_date": cur["effective_date"] if cur else None, "updated_at": now_iso()}
+    if product_name:
+        upd["product_name"] = product_name
+    await db.cogs_config.update_one({"sku": sku}, {"$set": upd}, upsert=True)
     return history
 
 
-async def add_cogs_period(sku, unit_cogs, start_date, end_date=None, reason=None, user=None):
-    """Add a COGS period. Auto-closes an earlier open-ended period; rejects real overlaps.
-    Only order lines dated inside the new period are re-costed; all other snapshots stay."""
-    sku = str(sku or "").strip()
-    if not sku:
-        raise ValueError("sku required")
-    try:
-        uc = float(unit_cogs)
-    except (TypeError, ValueError):
-        raise ValueError("unit_cogs must be a number")
-    if uc < 0:
-        raise ValueError("unit_cogs cannot be negative")
-    start_date = _valid_date(start_date, "start_date")
-    end_date = _valid_date(end_date, "end_date") if end_date else None
-    if end_date and end_date < start_date:
-        raise ValueError("end_date cannot be before start_date")
-    existing = await db.cogs_config.find_one({"sku": sku}) or {}
-    history = _normalized_history(existing)
-    for h in history:
-        h_start = h.get("effective_date") or ""
-        if not h.get("end_date") and h_start < start_date:
-            h["end_date"] = (date.fromisoformat(start_date) - timedelta(days=1)).isoformat()
-    for h in history:
-        h_end = h.get("end_date") or "9999-12-31"
-        if start_date <= h_end and (end_date or "9999-12-31") >= (h.get("effective_date") or ""):
-            raise ValueError(f"Period overlaps with existing period {h.get('effective_date')} to {h.get('end_date') or 'ongoing'}")
-    history.append({"unit_cogs": uc, "effective_date": start_date, "end_date": end_date,
-                    "reason": reason, "set_at": now_iso(), "set_by": user})
-    history = await _save_history(sku, existing, history)
-    applied = await apply_cogs(only_missing=False, recalc=True, skus={sku},
-                               date_from=start_date, date_to=end_date)
-    return {"sku": sku, "history": history, "added": {"start": start_date, "end": end_date, "unit_cogs": uc},
-            "recosted": applied}
+async def set_product_name(sku, product_name):
+    await db.cogs_config.update_one({"sku": sku}, {"$set": {"sku": sku, "product_name": product_name}}, upsert=True)
+    await db.products.update_one({"_id": sku}, {"$set": {"name": product_name}})
+    return {"sku": sku, "product_name": product_name}
 
 
-async def correct_cogs_period(sku, start_date, unit_cogs, reason=None, user=None):
-    """Correct the cost of an existing period. Re-costs only the lines inside that period."""
-    sku = str(sku or "").strip()
-    try:
-        uc = float(unit_cogs)
-    except (TypeError, ValueError):
-        raise ValueError("unit_cogs must be a number")
-    if uc < 0:
-        raise ValueError("unit_cogs cannot be negative")
-    existing = await db.cogs_config.find_one({"sku": sku})
-    if not existing:
-        raise ValueError("No COGS configured for this product")
-    history = _normalized_history(existing)
-    target = next((h for h in history if h.get("effective_date") == start_date), None)
-    if not target:
-        raise ValueError(f"No COGS period starting {start_date}")
-    target.setdefault("corrections", []).append(
-        {"from": target.get("unit_cogs"), "to": uc, "reason": reason, "at": now_iso(), "by": user})
-    target["unit_cogs"] = uc
-    if reason:
-        target["reason"] = reason
-    history = await _save_history(sku, existing, history)
-    applied = await apply_cogs(only_missing=False, recalc=True, skus={sku},
-                               date_from=start_date, date_to=target.get("end_date"))
-    return {"sku": sku, "history": history, "recosted": applied}
+async def earliest_shipment(sku, src=None):
+    src = src or await _shipment_lines()
+    earliest = None
+    for sh in src.values():
+        if any(line_sku(ln) == sku for ln in sh["lines"]):
+            bd, _ = cost_basis(sh)
+            if bd and (earliest is None or bd < earliest):
+                earliest = bd
+    return earliest
 
 
 async def get_cogs_timeline(sku):
-    """Full COGS history for a product with gap detection."""
-    doc = await db.cogs_config.find_one({"sku": sku})
-    if not doc:
-        return {"sku": sku, "periods": [], "gaps": [], "current": None}
-    history = _normalized_history(doc)
-    periods, gaps = [], []
-    prev_end = None
-    for h in history:
-        start = h.get("effective_date")
-        end = h.get("end_date")
-        if prev_end and prev_end != "ongoing":
-            nxt = (date.fromisoformat(prev_end) + timedelta(days=1)).isoformat()
-            if start > nxt:
-                gaps.append({"from": nxt, "to": (date.fromisoformat(start) - timedelta(days=1)).isoformat(),
-                             "note": "No COGS defined for this period"})
-        periods.append({"start": start, "end": end or "ongoing", "unit_cogs": h.get("unit_cogs"),
-                        "reason": h.get("reason"), "set_at": h.get("set_at"),
-                        "corrections": h.get("corrections") or []})
-        prev_end = end
-    return {"sku": sku, "periods": periods, "gaps": gaps,
-            "current": periods[-1] if periods else None}
+    doc = await db.cogs_config.find_one({"sku": sku}) or {}
+    history = normalized_history(doc)
+    issues = timeline_issues(history)
+    first = history[0]["effective_date"] if history else None
+    earliest = await earliest_shipment(sku)
+    if earliest and (not first or earliest < first):
+        issues["gaps"].insert(0, {"from": earliest, "to": _shift(first, -1) if first else None,
+                                  "note": "Orders shipped here have no cost period — flagged missing (existing snapshots kept)"})
+    periods = [{"start": h["effective_date"], "end": h.get("end_date") or "ongoing", "unit_cogs": h["unit_cogs"],
+                "reason": h.get("reason"), "set_at": h.get("set_at"), "entered_on": h.get("entered_on"),
+                "set_by": h.get("set_by"), "corrections": h.get("corrections") or []} for h in history]
+    cur = pick_period(history, date.today().isoformat())
+    return {"sku": sku, "product_name": doc.get("product_name"), "periods": periods, **issues,
+            "earliest_shipment": earliest,
+            "current": ({"start": cur["effective_date"], "end": cur.get("end_date") or "ongoing",
+                         "unit_cogs": cur["unit_cogs"]} if cur else None)}
 
 
 # --------------------------------------------------------------------------- #
 # Snapshotting — the stable per-order-line applied COGS
 # --------------------------------------------------------------------------- #
-async def apply_cogs(only_missing=True, recalc=False, skus=None, shipment_ids=None,
-                     date_from=None, date_to=None):
-    """Create/refresh order-line COGS snapshots. Idempotent.
-      only_missing=True  → only snapshot lines that have NO snapshot (stable history preserved)
-      recalc=True        → rebuild ALL snapshots from current effective-dated versions
-      skus / shipment_ids → optional restriction (efficiency / targeted backfill)
-    NEVER invents COGS: lines whose SKU has no configured cost get no snapshot."""
+def snapshot_doc(sid, idx, sh, ln, sku, period, basis_date, basis):
+    qty = ln["qty"] or 0
+    uc = float(period["unit_cogs"])
+    return {"_id": f"{sid}|{idx}", "ref_type": "shipment", "ref_id": sid, "line_index": idx,
+            "sku": sku, "name": ln["name"], "quantity": qty,
+            "unit_cogs_applied": uc, "applied_cogs": round(uc * qty, 2),
+            "cogs_effective_date": period["effective_date"], "cogs_period_end": period.get("end_date"),
+            "cost_basis_date": basis_date, "cost_basis": basis,
+            "order_date": sh["order_date"], "shipment_date": sh["shipment_date"], "snapshotted_at": now_iso()}
+
+
+async def apply_cogs(only_missing=True, skus=None, shipment_ids=None):
+    """Create snapshots ONLY for lines that have none. Existing snapshots are never rewritten here;
+    rewrites happen solely through an approved change (cogs_changes). Uncovered lines → missing."""
     hist = await _cogs_history()
     src = await _shipment_lines()
-    existing = {}
-    snap_q = {}
-    if shipment_ids is not None:
-        snap_q["ref_id"] = {"$in": list(shipment_ids)}
-    for s in await db.order_line_cogs.find(snap_q, {"_id": 1}).to_list(500000):
-        existing[s["_id"]] = True
-    created = updated = skipped = 0
-    ops_ids = shipment_ids if shipment_ids is not None else None
+    q = {"ref_id": {"$in": list(shipment_ids)}} if shipment_ids is not None else {}
+    existing = {s["_id"] for s in await db.order_line_cogs.find(q, {"_id": 1}).to_list(500000)}
+    created = skipped = missing = 0
     for sid, sh in src.items():
-        if ops_ids is not None and sid not in ops_ids:
+        if shipment_ids is not None and sid not in shipment_ids:
             continue
-        dt = sh["order_date"] or sh["shipment_date"]
-        if date_from and (dt or "") < date_from:
-            continue
-        if date_to and (dt or "") > date_to + "T23:59:59":
-            continue
+        bd, basis = cost_basis(sh)
         for idx, ln in enumerate(sh["lines"]):
-            sku = ln["sku"] or ((str(ln["product_id"]) if ln["product_id"] else None)
-                                or (_norm_name(ln["name"]) or None))
-            if not sku or sku not in hist:
-                continue                          # no manual COGS → flagged missing, never snapshotted
-            if skus is not None and sku not in skus:
+            sku = line_sku(ln)
+            if not sku or sku not in hist or (skus is not None and sku not in skus):
                 continue
-            snap_id = f"{sid}|{idx}"
-            if snap_id in existing and only_missing and not recalc:
+            if f"{sid}|{idx}" in existing:
                 skipped += 1
                 continue
-            unit_cogs, eff = _pick_version(hist[sku], dt)
-            qty = ln["qty"] or 0
-            doc = {"_id": snap_id, "ref_type": "shipment", "ref_id": sid, "line_index": idx,
-                   "sku": sku, "name": ln["name"], "quantity": qty,
-                   "unit_cogs_applied": unit_cogs, "applied_cogs": round(unit_cogs * qty, 2),
-                   "cogs_effective_date": eff, "order_date": dt,
-                   "shipment_date": sh["shipment_date"], "snapshotted_at": now_iso()}
-            if snap_id in existing:
-                await db.order_line_cogs.update_one({"_id": snap_id}, {"$set": doc})
-                updated += 1
-            else:
-                await db.order_line_cogs.insert_one(doc)
-                created += 1
-    return {"snapshots_created": created, "snapshots_updated": updated, "skipped": skipped,
-            "skus": sorted(skus) if skus else None}
-
-
-async def recalculate_historical():
-    """Explicit user action: rebuild ALL snapshots from current effective-dated versions."""
-    await db.order_line_cogs.delete_many({})
-    res = await apply_cogs(only_missing=False, recalc=True)
-    return {"recalculated": True, **res}
+            period = pick_period(hist[sku], bd)
+            if not period:
+                missing += 1
+                continue
+            await db.order_line_cogs.insert_one(snapshot_doc(sid, idx, sh, ln, sku, period, bd, basis))
+            created += 1
+    return {"snapshots_created": created, "skipped_existing": skipped, "uncovered_lines": missing}
 
 
 # --------------------------------------------------------------------------- #
@@ -441,7 +380,8 @@ async def product_analytics(start, end):
         c = cfg.get(a["sku"]) or cfg.get(key) or {}
         unit_cogs = c.get("unit_cogs")
         configured = unit_cogs is not None and not a["has_missing"]
-        total_cogs = round(a["cogs"], 2) if unit_cogs is not None else None
+        has_periods = bool(normalized_history(c))
+        total_cogs = round(a["cogs"], 2) if (unit_cogs is not None or has_periods or a["cogs"]) else None
         sales = round(a["sales"], 2)
         gp = round(sales - total_cogs, 2) if total_cogs is not None else None
         out.append({
@@ -450,7 +390,7 @@ async def product_analytics(start, end):
             "unit_cogs": unit_cogs, "total_cogs": total_cogs,
             "gross_profit": gp, "gross_margin_pct": (round(gp / sales * 100, 1) if (gp is not None and sales) else None),
             "cogs_pct": (round(total_cogs / sales * 100, 1) if (total_cogs is not None and sales) else None),
-            "cogs_status": "set" if unit_cogs is not None else "missing",
+            "cogs_status": "set" if unit_cogs is not None else ("no_current" if has_periods else "missing"),
             "units_missing_cogs": a["units_missing"],
             "effective_date": c.get("effective_date"),
             "cogs_updated_at": c.get("updated_at"),

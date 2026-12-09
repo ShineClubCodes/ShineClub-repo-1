@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
+import { CogsChangeDialog } from "@/components/profit/CogsChangeDialog";
 import { Loader2, TriangleAlert, Info, Trash2, Calculator } from "lucide-react";
 import { ProfitEngine } from "@/components/ProfitEngine";
 import { SimpleProfit } from "@/components/profit/SimpleProfit";
@@ -35,8 +36,8 @@ function Settings() {
   const { data: cogs } = useQuery({ queryKey: ["fin-cogs"], queryFn: async () => (await api.get("/finance/cogs")).data });
   const { data: fees } = useQuery({ queryKey: ["fin-fees"], queryFn: async () => (await api.get("/finance/gateway-fees")).data });
   const save = useMutation({ mutationFn: async (p) => (await api.post("/finance/settings", p)).data, onSuccess: () => { toast.success("Settings saved"); qc.invalidateQueries({ queryKey: ["fin-settings"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
-  const addCogs = useMutation({ mutationFn: async (p) => (await api.post("/finance/cogs", p)).data, onSuccess: () => { toast.success("COGS saved"); qc.invalidateQueries({ queryKey: ["fin-cogs"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
-  const delCogs = useMutation({ mutationFn: async (sku) => (await api.delete(`/finance/cogs/${encodeURIComponent(sku)}`)).data, onSuccess: () => { qc.invalidateQueries({ queryKey: ["fin-cogs"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
+  const [cogsChange, setCogsChange] = useState(null);
+  const delCogs = useMutation({ mutationFn: async (sku) => (await api.delete(`/finance/cogs/${encodeURIComponent(sku)}`)).data, onSuccess: () => { qc.invalidateQueries({ queryKey: ["fin-cogs"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); }, onError: (e) => toast.error(e.response?.data?.detail || "Delete failed") });
   const addFee = useMutation({ mutationFn: async (p) => (await api.post("/finance/gateway-fees", p)).data, onSuccess: () => { toast.success("Fee added"); qc.invalidateQueries({ queryKey: ["fin-fees"] }); qc.invalidateQueries({ queryKey: ["fin-report"] }); } });
   const [sku, setSku] = useState(""); const [uc, setUc] = useState("");
   const [famt, setFamt] = useState(""); const [fdate, setFdate] = useState(new Date().toISOString().slice(0, 10)); const [fdesc, setFdesc] = useState("");
@@ -68,12 +69,13 @@ function Settings() {
         </div>
       </Card>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <CogsChangeDialog open={!!cogsChange} onClose={() => { setCogsChange(null); setSku(""); setUc(""); }} sku={cogsChange?.sku} action="set_current" initial={{ unit_cogs: cogsChange?.unit_cogs ?? "" }} />
         <Card className="bg-[#141821] border-white/5 p-4" data-testid="fin-cogs-card">
           <p className="text-sm font-medium text-slate-200 mb-2">Product / SKU COGS (internal input)</p>
           <div className="flex gap-2 mb-3">
             <Input placeholder="SKU" value={sku} onChange={(e) => setSku(e.target.value)} className="h-8 bg-[#0f1219] border-white/10 text-xs" data-testid="fin-cogs-sku" />
             <Input placeholder="Unit COGS ₹" type="number" value={uc} onChange={(e) => setUc(e.target.value)} className="h-8 w-28 bg-[#0f1219] border-white/10 text-xs" data-testid="fin-cogs-value" />
-            <Button size="sm" onClick={() => { addCogs.mutate({ sku, unit_cogs: parseFloat(uc) }); setSku(""); setUc(""); }} className="h-8 bg-amber-400 text-black" data-testid="fin-cogs-add">Add</Button>
+            <Button size="sm" disabled={!sku || uc === ""} onClick={() => setCogsChange({ sku, unit_cogs: uc })} className="h-8 bg-amber-400 text-black" data-testid="fin-cogs-add">Add</Button>
           </div>
           <div className="max-h-40 overflow-auto text-xs">
             {(cogs || []).length === 0 ? <p className="text-slate-500">No COGS configured — COGS will be flagged as missing.</p> :
